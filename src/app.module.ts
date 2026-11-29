@@ -16,6 +16,7 @@ import { TransformResponseInterceptor } from './common/interceptors/transform-re
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { TenantsModule } from './modules/tenancy-access/tenants/tenants.module.js';
 import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-users.module.js';
+import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -63,6 +64,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthModule,
     TenantsModule,
     StaffUsersModule,
+    ApprovalRequestsModule,
   ],
   controllers: [AppController],
   providers: [
