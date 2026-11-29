@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import {
   AuthenticationGuard,
@@ -9,6 +10,7 @@ import {
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { HealthController } from './health/health.controller.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard.js';
@@ -17,6 +19,8 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { TenantsModule } from './modules/tenancy-access/tenants/tenants.module.js';
 import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-users.module.js';
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
+
+const MIN_JWT_SECRET_LENGTH = 32;
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -39,9 +43,13 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthenticationModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService): AuthenticationModuleOptions => {
-        const key =
-          config.get<string>('JWT_SECRET') ||
-          'kHdshyryGYTRWE@dhf*hdf#dfgh&*sSHHGJSgwelfgUYUWEfd';
+        // No fallback: a default signing key would let anyone forge tokens.
+        const key = config.getOrThrow<string>('JWT_SECRET');
+        if (key.length < MIN_JWT_SECRET_LENGTH) {
+          throw new Error(
+            `JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long`,
+          );
+        }
         const issuer = config.get<string>('JWT_ISSUER') || undefined;
         const ttl = (config.get<string>('JWT_EXPIRES_IN') || '15m') as any;
         const refreshTtl = (config.get<string>('JWT_REFRESH_EXPIRES_IN') ||
@@ -56,9 +64,20 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
           refreshToken: {
             ttl: refreshTtl,
           },
-          allowInMemoryStorage: true,
         };
       },
+    }),
+    // Global per-IP limit; sensitive routes (login) tighten it with @Throttle.
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        throttlers: [
+          {
+            ttl: Number(config.get('THROTTLE_TTL_MS')) || 60_000,
+            limit: Number(config.get('THROTTLE_LIMIT')) || 120,
+          },
+        ],
+      }),
     }),
     DatabaseModule,
     AuthModule,
@@ -66,9 +85,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     StaffUsersModule,
     ApprovalRequestsModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, HealthController],
   providers: [
     AppService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     {
       provide: AuthenticationGuard,
       useClass: JwtAuthGuard,

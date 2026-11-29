@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service.js';
 import { loginSchema, type LoginDto } from './dto/login.dto.js';
 import {
@@ -47,10 +48,17 @@ export class AuthController {
     private readonly config: ConfigService,
   ) {
     this.cookieDomain = this.config.get<string>('COOKIE_DOMAIN') || 'localhost';
-    this.cookieSecure = this.config.get<string>('COOKIE_SECURE') === 'true';
+    // Secure by default in production; opt out explicitly with COOKIE_SECURE=false.
+    const secureSetting = this.config.get<string>('COOKIE_SECURE');
+    this.cookieSecure =
+      secureSetting !== undefined && secureSetting !== ''
+        ? secureSetting === 'true'
+        : this.config.get<string>('NODE_ENV') === 'production';
   }
 
   @Public()
+  // Brute-force guard on top of the per-account lockout.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ResponseMessage('Login successful')
@@ -77,6 +85,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ResponseMessage('Token refreshed successfully')
@@ -131,8 +140,13 @@ export class AuthController {
   private extractCookie(req: Request, name: string): string | undefined {
     const cookieHeader = req?.headers?.cookie;
     if (!cookieHeader) return undefined;
-    const match = cookieHeader.match(new RegExp(`(?:^|;\s*)${name}=([^;]+)`));
-    return match ? decodeURIComponent(match[1]) : undefined;
+    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+    if (!match?.[1]) return undefined;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return undefined;
+    }
   }
 
   private cookieOptions(overrides: { httpOnly: boolean; path?: string }) {

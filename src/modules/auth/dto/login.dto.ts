@@ -5,8 +5,13 @@ export const loginSchema = z.object({
     .string()
     .trim()
     .min(1, 'Email is required')
+    .max(100, 'Email is too long')
     .email('Invalid email address'),
-  password: z.string().min(1, 'Password is required'),
+  // Upper bound keeps oversized inputs away from the bcrypt hashing work.
+  password: z
+    .string()
+    .min(1, 'Password is required')
+    .max(128, 'Password is too long'),
 });
 
 export type LoginDto = z.infer<typeof loginSchema>;

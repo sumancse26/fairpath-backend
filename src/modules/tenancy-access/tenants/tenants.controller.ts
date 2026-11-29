@@ -40,22 +40,18 @@ export class TenantsController {
   @ResponseMessage('Tenant Saved Successfully')
   async createTenants(
     @Body({ schema: createTenantSchema }) payload: CreateTenantType,
-    @Cookie('role_id') cookieRoleId?: string,
+    @CurrentUser() user?: AuthUser,
   ) {
-    const roleId = cookieRoleId;
-
-    return this.tenantService.createTenant(payload, roleId);
+    return this.tenantService.createTenant(payload, user);
   }
 
   @Get()
   @ResponseMessage('Tenants retrieved successfully')
   async getTenants(
     @Query({ schema: tenantListQuerySchema }) query: TenantListQueryType,
-    @Cookie('role_id') cookieRoleId?: string,
     @CurrentUser() user?: AuthUser,
   ) {
-    const roleId = user?.roleId ?? cookieRoleId;
-    return this.tenantService.getTenants(query, roleId, user);
+    return this.tenantService.getTenants(query, user);
   }
 
   @Put(':id')
@@ -64,11 +60,9 @@ export class TenantsController {
   async updateTenants(
     @Param('id') id: string,
     @Body({ schema: updateTenantSchema }) payload: UpdateTenantType,
-    @Cookie('role_id') cookieRoleId?: string,
+    @CurrentUser() user?: AuthUser,
   ) {
-    const roleId = cookieRoleId;
-
-    return this.tenantService.updateTenant(payload, roleId, id);
+    return this.tenantService.updateTenant(payload, id, user);
   }
 
   @Post('branches')
@@ -118,10 +112,8 @@ export class TenantsController {
   @ResponseMessage('Tenant Details')
   async getTenantDetails(
     @Param('id') id: string,
-    @Cookie('user_id') cookieUserId: string,
+    @CurrentUser() user?: AuthUser,
   ) {
-    const userId = Number(cookieUserId);
-
-    return this.tenantService.getTenantDetails(userId, Number(id));
+    return this.tenantService.getTenantDetails(id, user);
   }
 }

@@ -51,6 +51,8 @@ export interface StaffUserRecord {
   fullName: string;
   passwordHash: string | null;
   statusId: bigint;
+  failedLoginAttempts?: number;
+  lockedUntil?: Date | null;
   tenantId?: bigint | null;
   tenant?: { name: string } | null;
   memberships: StaffMembershipRecord[];

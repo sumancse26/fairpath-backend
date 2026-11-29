@@ -15,7 +15,8 @@ describe('AuthService', () => {
       lookupDtl: {
         findUnique: vi.fn((args) => {
           if (args.where.id === 15n) return Promise.resolve(mockActiveStaffDtl);
-          if (args.where.id === 20n) return Promise.resolve(mockActiveMembershipDtl);
+          if (args.where.id === 20n)
+            return Promise.resolve(mockActiveMembershipDtl);
           return Promise.resolve(null);
         }),
       },
@@ -47,7 +48,7 @@ describe('AuthService', () => {
       mockDb.staffUser.findUnique.mockResolvedValue({
         id: 1n,
         email: 'user@test.com',
-        passwordHash: 'hash',
+        passwordHash: await bcrypt.hash('pass', 4),
         statusId: 99n, // inactive (not 15n)
         memberships: [],
       });
@@ -55,6 +56,60 @@ describe('AuthService', () => {
       await expect(
         authService.login({ email: 'user@test.com', password: 'pass' }),
       ).rejects.toThrow('Account is inactive or suspended');
+    });
+
+    it('does not reveal account status to a wrong password', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue({
+        id: 1n,
+        email: 'user@test.com',
+        passwordHash: await bcrypt.hash('pass', 4),
+        statusId: 99n,
+        memberships: [],
+      });
+      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 1 });
+
+      await expect(
+        authService.login({ email: 'user@test.com', password: 'wrong' }),
+      ).rejects.toThrow('Invalid email or password');
+    });
+
+    it('rejects a locked account without checking the password', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue({
+        id: 1n,
+        email: 'user@test.com',
+        passwordHash: await bcrypt.hash('pass', 4),
+        statusId: 15n,
+        lockedUntil: new Date(Date.now() + 60_000),
+        memberships: [],
+      });
+
+      await expect(
+        authService.login({ email: 'user@test.com', password: 'pass' }),
+      ).rejects.toThrow('Too many failed attempts');
+      expect(mockDb.staffUser.update).not.toHaveBeenCalled();
+    });
+
+    it('locks the account after repeated failures', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue({
+        id: 1n,
+        email: 'user@test.com',
+        passwordHash: await bcrypt.hash('pass', 4),
+        statusId: 15n,
+        memberships: [],
+      });
+      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 5 });
+
+      await expect(
+        authService.login({ email: 'user@test.com', password: 'wrong' }),
+      ).rejects.toThrow('Invalid email or password');
+      expect(mockDb.staffUser.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            failedLoginAttempts: 0,
+            lockedUntil: expect.any(Date),
+          }),
+        }),
+      );
     });
 
     it('throws on wrong password', async () => {
@@ -66,6 +121,7 @@ describe('AuthService', () => {
         statusId: 15n,
         memberships: [],
       });
+      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 1 });
 
       await expect(
         authService.login({ email: 'user@test.com', password: 'wrong' }),
@@ -119,6 +175,8 @@ describe('AuthService', () => {
         data: {
           lastLoginAt: expect.any(Date),
           lastLoginIp: '127.0.0.1',
+          failedLoginAttempts: 0,
+          lockedUntil: null,
         },
       });
 

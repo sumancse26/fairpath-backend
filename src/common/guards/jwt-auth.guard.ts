@@ -58,7 +58,10 @@ export class JwtAuthGuard extends AuthenticationGuard {
     let auth = req.headers.authorization;
 
     if (auth) {
-      auth = auth.trim().replace(/^["']|["']$/g, '').trim();
+      auth = auth
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .trim();
       auth = auth.replace(/^(?:Bearer\s+)+/i, 'Bearer ');
 
       if (!/^Bearer\s+/i.test(auth)) {
@@ -84,7 +87,12 @@ export class JwtAuthGuard extends AuthenticationGuard {
 
     const match = cookieHeader.match(/(?:^|;\s*)access_token=([^;]+)/);
     if (match?.[1]) {
-      let token = decodeURIComponent(match[1]).trim();
+      let token: string;
+      try {
+        token = decodeURIComponent(match[1]).trim();
+      } catch {
+        return; // Malformed cookie: treated as no credentials (401 downstream).
+      }
       token = token.replace(/^["']|["']$/g, '').trim();
       token = token.replace(/;+$/, '').trim();
       req.headers.authorization = `Bearer ${token}`;

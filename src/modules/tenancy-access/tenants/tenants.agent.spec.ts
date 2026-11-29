@@ -7,10 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { TenantsService } from './tenants.service.js';
-import {
-  agentListQuerySchema,
-  createAgentSchema,
-} from '../dto/tenant.dto.js';
+import { agentListQuerySchema, createAgentSchema } from '../dto/tenant.dto.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 
 describe('TenantsService - Agents', () => {
@@ -261,11 +258,7 @@ describe('TenantsService - Agents', () => {
         branch: { name: 'Dhaka Main' },
       });
 
-      const result = await service.createAgent(
-        validPayload,
-        '999',
-        tenantUser,
-      );
+      const result = await service.createAgent(validPayload, '999', tenantUser);
 
       expect(mockDb.tenant.findUnique).toHaveBeenCalledWith({
         where: { id: 1n },
@@ -388,11 +381,7 @@ describe('TenantsService - Agents', () => {
       });
 
       await expect(
-        service.createAgent(
-          { ...validPayload, id: 50 },
-          undefined,
-          tenantUser,
-        ),
+        service.createAgent({ ...validPayload, id: 50 }, undefined, tenantUser),
       ).rejects.toThrow(ForbiddenException);
     });
   });

@@ -2885,6 +2885,9 @@ async function seedSuperAdmin(roleIds: Record<string, bigint>) {
     process.env.SUPERADMIN_EMAIL ?? 'superadmin@platform.example.com';
   const phone = process.env.SUPERADMIN_PHONE ?? '+8801700000000';
   const fullName = process.env.SUPERADMIN_NAME ?? 'Platform Super Admin';
+  if (process.env.NODE_ENV === 'production' && !process.env.SUPERADMIN_PASSWORD) {
+    throw new Error('SUPERADMIN_PASSWORD must be set when seeding production');
+  }
   const password = process.env.SUPERADMIN_PASSWORD ?? 'SuperAdmin@123!';
   const passwordHash = await bcrypt.hash(password, 10);
   const now = new Date();
@@ -2946,6 +2949,9 @@ async function seedTenants(
   const plans = await prisma.plan.findMany();
   const planMap = new Map(plans.map((p) => [p.code, p.id]));
 
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Demo tenant staff must not be seeded in production');
+  }
   const defaultPasswordHash = await bcrypt.hash('TenantStaff@123!', 10);
   const now = new Date();
 

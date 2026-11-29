@@ -17,12 +17,22 @@ export class DatabaseService
 
   constructor() {
     const connectionString = process.env.DATABASE_URL;
-    if (!connectionString) {
-      console.warn(
-        '⚠️ DATABASE_URL is not set in environment variables. Database queries will fail.',
-      );
+    if (!connectionString && process.env.NODE_ENV === 'production') {
+      throw new Error('DATABASE_URL must be set in production');
     }
-    const adapter = new PrismaPg({ connectionString: connectionString || '' });
+    if (!connectionString) {
+      console.warn('DATABASE_URL is not set. Database queries will fail.');
+    }
+    const adapter = new PrismaPg({
+      connectionString: connectionString || '',
+      // Bounded pool: keeps many app instances under Postgres max_connections
+      // and fails fast, not hanging, when the database is saturated.
+      max: Number(process.env.DB_POOL_MAX) || 20,
+      idleTimeoutMillis: Number(process.env.DB_IDLE_TIMEOUT_MS) || 30_000,
+      connectionTimeoutMillis:
+        Number(process.env.DB_CONNECT_TIMEOUT_MS) || 5_000,
+      statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS) || 30_000,
+    });
     super({ adapter });
   }
 
@@ -34,6 +44,11 @@ export class DatabaseService
       }
     } catch (err) {
       this.logger.error('Failed to connect to database in onModuleInit:', err);
+      // Crash on boot in production so the orchestrator restarts the instance
+      // instead of routing traffic to one that cannot serve it.
+      if (process.env.NODE_ENV === 'production') {
+        throw err;
+      }
     }
   }
 

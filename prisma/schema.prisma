@@ -233,6 +233,7 @@ model StaffUser {
   memberships               Membership[]              @relation("fk_9_membership_staff_user_id")
   federatedIdentities       StaffFederatedIdentity[]  @relation("fk_staff_federated_identity_staff_user_id")
   staffSessions             StaffSession[]            @relation("fk_staff_session_staff_user_id")
+  refreshTokens             StaffRefreshToken[]       @relation("fk_staff_refresh_token_staff_user_id")
   kycSubmissions            KycSubmission[]           @relation("fk_kyc_submission_staff_user_id")
   reviewedKycSubmissions    KycSubmission[]           @relation("fk_kyc_submission_reviewed_by_id")
   approvalRequestsByMaker   ApprovalRequest[]         @relation("fk_17_approval_request_maker_id")
@@ -283,6 +284,35 @@ model StaffSession {
   @@index([staffUserId])
   @@index([tenantId])
   @@map("staff_session")
+}
+
+/// Rotating refresh tokens. `id` is the SHA-256 of the token (the raw token is never stored).
+/// A family is every rotation of one sign-in; reusing a used token revokes the family.
+model StaffRefreshToken {
+  id              String    @id @db.VarChar(64)
+  familyId        String    @db.VarChar(64) @map("family_id")
+  staffUserId     BigInt    @map("staff_user_id")
+  claims          Json?
+  usedAt          DateTime? @db.Timestamptz(6) @map("used_at")
+  expiresAt       DateTime  @db.Timestamptz(6) @map("expires_at")
+  familyExpiresAt DateTime  @db.Timestamptz(6) @map("family_expires_at")
+  createdAt       DateTime  @db.Timestamptz(6) @map("created_at")
+  staffUser       StaffUser @relation("fk_staff_refresh_token_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([staffUserId])
+  @@index([familyExpiresAt])
+  @@map("staff_refresh_token")
+}
+
+/// Kept separate from the tokens so a revocation also covers tokens saved after it.
+model RefreshTokenFamilyRevocation {
+  familyId  String   @id @db.VarChar(64) @map("family_id")
+  expiresAt DateTime @db.Timestamptz(6) @map("expires_at")
+  revokedAt DateTime @default(now()) @db.Timestamptz(6) @map("revoked_at")
+
+  @@index([expiresAt])
+  @@map("refresh_token_family_revocation")
 }
 
 model KycSubmission {

@@ -1,4 +1,9 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { TokenService } from '@nestjs/authentication';
 import { DatabaseService } from '../../database/database.service.js';
@@ -11,8 +16,18 @@ import type {
   StaffUserRecord,
 } from './types/auth.types.js';
 
-const ACTIVE_STAFF_STATUS_ID = 15;
-const ACTIVE_MEMBERSHIP_STATUS_ID = 20;
+const ACTIVE_STAFF_STATUS_ID = 15n;
+const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
+
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+
+/**
+ * Valid bcrypt hash of a random string. Compared against when the account does
+ * not exist so response time does not reveal which emails are registered.
+ */
+const TIMING_DUMMY_HASH =
+  '$2b$10$6Calpetz2uKUFbcjiRjUluVoW8wzEfZWd1OR483i9p7PC.jVQfqem';
 
 @Injectable()
 export class AuthService {
@@ -22,28 +37,43 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto, ip?: string): Promise<AuthTokensResponse> {
-    const email = dto.email.toLowerCase();
-    const { activeStaffId, activeMembershipId } =
-      await this.getActiveStatusIds();
-
-    const user = await this.findStaffUser({ email }, activeMembershipId);
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.findStaffUser(
+      { email },
+      ACTIVE_MEMBERSHIP_STATUS_ID,
+    );
 
     if (!user || !user.passwordHash) {
+      await bcrypt.compare(dto.password, TIMING_DUMMY_HASH);
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    if (activeStaffId && BigInt(user.statusId) !== BigInt(activeStaffId)) {
-      throw new UnauthorizedException('Account is inactive or suspended');
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      throw new HttpException(
+        'Too many failed attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) {
+      await this.recordFailedLogin(user.id);
       throw new UnauthorizedException('Invalid email or password');
+    }
+
+    // Checked after the password so account state is not revealed to guessers.
+    if (BigInt(user.statusId) !== ACTIVE_STAFF_STATUS_ID) {
+      throw new UnauthorizedException('Account is inactive or suspended');
     }
 
     await this.db.staffUser.update({
       where: { id: user.id },
-      data: { lastLoginAt: new Date(), lastLoginIp: ip ?? null },
+      data: {
+        lastLoginAt: new Date(),
+        lastLoginIp: ip ?? null,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
     });
 
     const authUser = this.toAuthUser(user);
@@ -83,19 +113,16 @@ export class AuthService {
 
   async validateUserById(id: string): Promise<AuthUser | null> {
     try {
-      const { activeStaffId, activeMembershipId } =
-        await this.getActiveStatusIds();
-
       const user = await this.findStaffUser(
         { id: BigInt(id) },
-        activeMembershipId,
+        ACTIVE_MEMBERSHIP_STATUS_ID,
       );
 
       if (!user || !user.email) {
         return null;
       }
 
-      if (activeStaffId && BigInt(user.statusId) !== BigInt(activeStaffId)) {
+      if (BigInt(user.statusId) !== ACTIVE_STAFF_STATUS_ID) {
         return null;
       }
 
@@ -107,7 +134,7 @@ export class AuthService {
 
   private async findStaffUser(
     where: { email: string } | { id: bigint },
-    activeMembershipId: number | bigint,
+    activeMembershipId: bigint,
   ): Promise<StaffUserRecord | null> {
     return (await this.db.staffUser.findUnique({
       where,
@@ -124,18 +151,23 @@ export class AuthService {
     })) as StaffUserRecord | null;
   }
 
-  private async getActiveStatusIds() {
-    const [activeStaff, activeMembership] = await Promise.all([
-      this.db.lookupDtl.findUnique({ where: { id: ACTIVE_STAFF_STATUS_ID } }),
-      this.db.lookupDtl.findUnique({
-        where: { id: ACTIVE_MEMBERSHIP_STATUS_ID },
-      }),
-    ]);
+  /** Counts a failed attempt and locks the account once the limit is hit. */
+  private async recordFailedLogin(userId: bigint): Promise<void> {
+    const { failedLoginAttempts } = await this.db.staffUser.update({
+      where: { id: userId },
+      data: { failedLoginAttempts: { increment: 1 } },
+      select: { failedLoginAttempts: true },
+    });
 
-    return {
-      activeStaffId: activeStaff?.id ?? ACTIVE_STAFF_STATUS_ID,
-      activeMembershipId: activeMembership?.id ?? ACTIVE_MEMBERSHIP_STATUS_ID,
-    };
+    if (failedLoginAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+      await this.db.staffUser.update({
+        where: { id: userId },
+        data: {
+          failedLoginAttempts: 0,
+          lockedUntil: new Date(Date.now() + LOCKOUT_DURATION_MS),
+        },
+      });
+    }
   }
 
   private toAuthUser(user: StaffUserRecord): AuthUser {

@@ -3,7 +3,14 @@ import { z } from 'zod';
 export const createStaffUserSchema = z.object({
   id: z.number().nullable().optional(),
   email: z.email().min(5, 'Email is required'),
-  password: z.string().min(5, 'Password is required'),
+  // bcrypt only uses the first 72 bytes, so longer input adds no security.
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(72, 'Password must be at most 72 characters')
+    .regex(/[a-z]/, 'Password needs a lowercase letter')
+    .regex(/[A-Z]/, 'Password needs an uppercase letter')
+    .regex(/d/, 'Password needs a digit'),
   phone: z.string().min(11, 'Phone is required'),
   full_name: z.string().min(3, 'Name is required'),
   tenant_id: z.number().min(1, 'Tenant is required'),

@@ -44,10 +44,9 @@ export class TenantsService {
   // Tenants
   // ---------------------------------------------------------------------------
 
-  async createTenant(payload: CreateTenantType, roleId?: string) {
-    await this.assertPlatformSuperAdmin(
-      roleId,
-      undefined,
+  async createTenant(payload: CreateTenantType, user?: AuthUser) {
+    this.assertPlatformSuperAdmin(
+      user,
       'Only platform Super Admins can create tenants',
     );
 
@@ -88,13 +87,8 @@ export class TenantsService {
     return this.toTenantSummary(tenant);
   }
 
-  async getTenants(
-    query: TenantListQueryType,
-    roleId?: string,
-    user?: AuthUser,
-  ) {
-    await this.assertPlatformSuperAdmin(
-      roleId,
+  async getTenants(query: TenantListQueryType, user?: AuthUser) {
+    this.assertPlatformSuperAdmin(
       user,
       'Only platform Super Admins can view tenants',
     );
@@ -149,16 +143,15 @@ export class TenantsService {
 
   async updateTenant(
     payload: UpdateTenantType,
-    roleId: string | undefined,
     tenantIdParam: string,
+    user?: AuthUser,
   ) {
-    await this.assertPlatformSuperAdmin(
-      roleId,
-      undefined,
+    this.assertPlatformSuperAdmin(
+      user,
       'Only platform Super Admins can update tenants',
     );
 
-    const tenantId = BigInt(tenantIdParam);
+    const tenantId = this.parseNumericId(tenantIdParam, 'Invalid tenant ID');
     const tenantExists = await this.db.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },
@@ -183,35 +176,14 @@ export class TenantsService {
     return this.toTenantSummary(tenant);
   }
 
-  async getTenantDetails(userId: number, id: number) {
-    if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(id) || id < 1) {
-      throw new BadRequestException('Invalid user ID or tenant ID');
-    }
-
-    const user = await this.db.staffUser.findUnique({
-      where: { id: BigInt(userId) },
-      include: {
-        memberships: {
-          include: {
-            role: { select: { isSystem: true, tenantId: true } },
-          },
-        },
-      },
-    });
+  async getTenantDetails(idParam: string, user?: AuthUser) {
     if (!user) {
-      throw new UnauthorizedException('Authenticated user not found');
+      throw new UnauthorizedException('Authentication required');
     }
 
-    const isPlatformSuperAdmin = user.memberships.some(
-      (membership) =>
-        membership.tenantId === null &&
-        membership.role.isSystem &&
-        membership.role.tenantId === null,
-    );
-
-    const tenantId = BigInt(id);
-    if (!isPlatformSuperAdmin && user.tenantId !== tenantId) {
-      throw new UnauthorizedException('User is not assigned to this tenant');
+    const tenantId = this.parseNumericId(idParam, 'Invalid tenant ID');
+    if (!user.isSuperAdmin && user.tenantId !== tenantId.toString()) {
+      throw new ForbiddenException('User is not assigned to this tenant');
     }
 
     const tenant = await this.db.tenant.findUnique({
@@ -223,7 +195,7 @@ export class TenantsService {
       },
     });
     if (!tenant) {
-      throw new NotFoundException(`Tenant ${id} not found`);
+      throw new NotFoundException(`Tenant ${idParam} not found`);
     }
 
     return {
@@ -526,27 +498,17 @@ export class TenantsService {
   // ---------------------------------------------------------------------------
 
   /**
-   * Ensures the caller holds a platform-level system role.
-   * When `user` is supplied it must additionally be flagged as super admin.
+   * Platform-level access is decided only by the authenticated user (derived
+   * server-side from their memberships), never by client-supplied cookies.
    */
-  private async assertPlatformSuperAdmin(
-    roleId: string | undefined,
+  private assertPlatformSuperAdmin(
     user: AuthUser | undefined,
     forbiddenMessage: string,
-  ): Promise<void> {
-    if (user && !user.isSuperAdmin) {
-      throw new ForbiddenException(forbiddenMessage);
-    }
-
-    const trimmedRoleId = roleId?.trim();
-    if (!trimmedRoleId) {
+  ): void {
+    if (!user) {
       throw new UnauthorizedException('Authentication required');
     }
-
-    const role = await this.db.role.findUnique({
-      where: { id: this.parseNumericId(trimmedRoleId, 'Invalid role ID') },
-    });
-    if (!role || !role.isSystem || role.tenantId !== null) {
+    if (!user.isSuperAdmin) {
       throw new ForbiddenException(forbiddenMessage);
     }
   }
@@ -772,7 +734,11 @@ export class TenantsService {
   // Query & mapping helpers
   // ---------------------------------------------------------------------------
 
-  private toTenantSummary(tenant: { id: bigint; planId: bigint; name: string }) {
+  private toTenantSummary(tenant: {
+    id: bigint;
+    planId: bigint;
+    name: string;
+  }) {
     return {
       id: tenant.id.toString(),
       planId: tenant.planId.toString(),
