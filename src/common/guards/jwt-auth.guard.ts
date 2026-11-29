@@ -9,6 +9,7 @@ import {
   AuthenticationRegistry,
 } from '@nestjs/authentication';
 import type { Request } from 'express';
+import { readCookie } from '../utils/read-cookie.js';
 
 /**
  * Global JWT authentication guard.
@@ -80,21 +81,14 @@ export class JwtAuthGuard extends AuthenticationGuard {
       return;
     }
 
-    const cookieHeader = req.headers.cookie;
-    if (!cookieHeader) {
-      return;
-    }
-
-    const match = cookieHeader.match(/(?:^|;\s*)access_token=([^;]+)/);
-    if (match?.[1]) {
-      let token: string;
-      try {
-        token = decodeURIComponent(match[1]).trim();
-      } catch {
-        return; // Malformed cookie: treated as no credentials (401 downstream).
-      }
-      token = token.replace(/^["']|["']$/g, '').trim();
-      token = token.replace(/;+$/, '').trim();
+    const cookieToken = readCookie(req.headers.cookie, 'access_token');
+    if (cookieToken) {
+      const token = cookieToken
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .trim()
+        .replace(/;+$/, '')
+        .trim();
       req.headers.authorization = `Bearer ${token}`;
     }
   }

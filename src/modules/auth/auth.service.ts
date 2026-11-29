@@ -7,6 +7,7 @@ import {
 import bcrypt from 'bcryptjs';
 import { TokenService } from '@nestjs/authentication';
 import { DatabaseService } from '../../database/database.service.js';
+import { TtlCache } from '../../common/utils/ttl-cache.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type {
   AuthTokensResponse,
@@ -18,6 +19,14 @@ import type {
 
 const ACTIVE_STAFF_STATUS_ID = 15n;
 const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
+
+/**
+ * How long a request may reuse the user loaded by an earlier request. Every
+ * authenticated call needs the user; reloading it each time is the main cost
+ * of the guard. Suspensions reach the guard within this window, and refresh
+ * always checks the database directly. Set AUTH_USER_CACHE_TTL_MS=0 to disable.
+ */
+const DEFAULT_USER_CACHE_TTL_MS = 5_000;
 
 const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
@@ -31,40 +40,17 @@ const TIMING_DUMMY_HASH =
 
 @Injectable()
 export class AuthService {
+  private readonly userCache = new TtlCache<string, AuthUser | null>(
+    Number(process.env.AUTH_USER_CACHE_TTL_MS ?? DEFAULT_USER_CACHE_TTL_MS),
+  );
+
   constructor(
     private readonly db: DatabaseService,
     private readonly tokenService: TokenService,
   ) {}
 
   async login(dto: LoginDto, ip?: string): Promise<AuthTokensResponse> {
-    const email = dto.email.trim().toLowerCase();
-    const user = await this.findStaffUser(
-      { email },
-      ACTIVE_MEMBERSHIP_STATUS_ID,
-    );
-
-    if (!user || !user.passwordHash) {
-      await bcrypt.compare(dto.password, TIMING_DUMMY_HASH);
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
-    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
-      throw new HttpException(
-        'Too many failed attempts. Try again later.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    const valid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!valid) {
-      await this.recordFailedLogin(user.id);
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
-    // Checked after the password so account state is not revealed to guessers.
-    if (BigInt(user.statusId) !== ACTIVE_STAFF_STATUS_ID) {
-      throw new UnauthorizedException('Account is inactive or suspended');
-    }
+    const user = await this.authenticate(dto);
 
     await this.db.staffUser.update({
       where: { id: user.id },
@@ -77,6 +63,7 @@ export class AuthService {
     });
 
     const authUser = this.toAuthUser(user);
+    this.userCache.delete(authUser.id);
     const tokens = await this.tokenService.issue(authUser.id, {
       claims: this.buildClaims(authUser),
       method: 'password',
@@ -90,17 +77,34 @@ export class AuthService {
     };
   }
 
+  /**
+   * Rotates the refresh token, then confirms the account is still allowed to
+   * sign in. A suspended or removed user loses every session on the spot.
+   * Database errors propagate (500) so an outage never signs anyone out.
+   */
   async refresh(refreshToken: string): Promise<RefreshTokenResponse> {
+    let tokens;
     try {
-      const tokens = await this.tokenService.refresh(refreshToken);
-      return {
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        expiresIn: tokens.expiresIn,
-      };
+      tokens = await this.tokenService.refresh(refreshToken);
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
+
+    const userId = this.subjectOf(tokens.accessToken);
+    const user = userId ? await this.loadActiveUser(BigInt(userId)) : null;
+    if (!user) {
+      if (userId) {
+        this.userCache.delete(userId);
+        await this.tokenService.revokeAll(userId);
+      }
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn,
+    };
   }
 
   async logout(refreshToken: string): Promise<void> {
@@ -111,37 +115,96 @@ export class AuthService {
     }
   }
 
+  /**
+   * Resolves the user behind a verified token; `null` when no longer valid.
+   * Runs on every authenticated request, so results are cached briefly.
+   */
   async validateUserById(id: string): Promise<AuthUser | null> {
     try {
-      const user = await this.findStaffUser(
-        { id: BigInt(id) },
-        ACTIVE_MEMBERSHIP_STATUS_ID,
-      );
-
-      if (!user || !user.email) {
-        return null;
-      }
-
-      if (BigInt(user.statusId) !== ACTIVE_STAFF_STATUS_ID) {
-        return null;
-      }
-
-      return this.toAuthUser(user);
+      return await this.userCache.getOrLoad(id, async () => {
+        const user = await this.loadActiveUser(BigInt(id));
+        return user ? this.toAuthUser(user) : null;
+      });
     } catch {
       return null;
     }
   }
 
+  /** The user if they exist, are active and can sign in; otherwise `null`. */
+  private async loadActiveUser(id: bigint): Promise<StaffUserRecord | null> {
+    const user = await this.findStaffUser({ id });
+    return user?.email && this.isActive(user) ? user : null;
+  }
+
+  /** The `sub` of a token this service just signed (no verification needed). */
+  private subjectOf(accessToken: string): string | null {
+    try {
+      const payload = accessToken.split('.')[1] ?? '';
+      const { sub } = JSON.parse(
+        Buffer.from(payload, 'base64url').toString('utf8'),
+      ) as { sub?: unknown };
+      return typeof sub === 'string' && /^\d+$/.test(sub) ? sub : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Verifies the credentials and returns the staff user.
+   *
+   * Order matters: the password is checked before the account state is
+   * revealed, and unknown emails cost the same as wrong passwords.
+   */
+  private async authenticate(dto: LoginDto): Promise<StaffUserRecord> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.findStaffUser({ email });
+
+    if (!user?.passwordHash) {
+      await bcrypt.compare(dto.password, TIMING_DUMMY_HASH);
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    this.assertNotLocked(user);
+
+    const passwordMatches = await bcrypt.compare(
+      dto.password,
+      user.passwordHash,
+    );
+    if (!passwordMatches) {
+      await this.recordFailedLogin(user.id);
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    if (!this.isActive(user)) {
+      throw new UnauthorizedException('Account is inactive or suspended');
+    }
+    return user;
+  }
+
+  private assertNotLocked(user: StaffUserRecord): void {
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      throw new HttpException(
+        'Too many failed attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private isActive(user: StaffUserRecord): boolean {
+    return BigInt(user.statusId) === ACTIVE_STAFF_STATUS_ID;
+  }
+
   private async findStaffUser(
     where: { email: string } | { id: bigint },
-    activeMembershipId: bigint,
   ): Promise<StaffUserRecord | null> {
     return (await this.db.staffUser.findUnique({
       where,
       include: {
         tenant: { select: { name: true } },
         memberships: {
-          where: { statusId: activeMembershipId },
+          where: { statusId: ACTIVE_MEMBERSHIP_STATUS_ID },
+          // Deterministic "primary" membership, shared by every service.
+          orderBy: { id: 'asc' },
           include: {
             role: { select: { id: true, name: true } },
             tenant: { select: { id: true, name: true } },
@@ -170,8 +233,8 @@ export class AuthService {
     }
   }
 
+  /** The first active membership is the user's primary scope. */
   private toAuthUser(user: StaffUserRecord): AuthUser {
-    const isSuperAdmin = user.memberships.some((m) => m.tenantId === null);
     const primary = user.memberships[0] ?? null;
 
     return {
@@ -180,7 +243,8 @@ export class AuthService {
       fullName: user.fullName,
       phone: user.phone,
       status: user.statusId.toString(),
-      isSuperAdmin,
+      // A membership without a tenant is a platform-level one.
+      isSuperAdmin: user.memberships.some((m) => m.tenantId === null),
       roleId: primary?.roleId?.toString() ?? null,
       roleName: primary?.role?.name ?? null,
       tenantId:

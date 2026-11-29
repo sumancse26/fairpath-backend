@@ -1,5 +1,6 @@
 import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
+import { readCookie } from '../utils/read-cookie.js';
 
 /**
  * Extracts a cookie value by name from the request headers.
@@ -11,17 +12,6 @@ import type { Request } from 'express';
  * ```
  */
 export const Cookie = createParamDecorator(
-  (name: string, ctx: ExecutionContext): string | undefined => {
-    const request = ctx.switchToHttp().getRequest<Request>();
-    const cookieHeader = request?.headers?.cookie;
-    if (!cookieHeader) return undefined;
-
-    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
-    if (!match?.[1]) return undefined;
-    try {
-      return decodeURIComponent(match[1]);
-    } catch {
-      return undefined;
-    }
-  },
+  (name: string, ctx: ExecutionContext): string | undefined =>
+    readCookie(ctx.switchToHttp().getRequest<Request>()?.headers?.cookie, name),
 );

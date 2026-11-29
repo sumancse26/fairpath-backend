@@ -6,8 +6,12 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Prisma } from '../../../generated/prisma/client.js';
+import {
+  Prisma,
+  type ApprovalRequest,
+} from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
+import { TtlCache } from '../../../common/utils/ttl-cache.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import type {
   ApprovalRequestListQueryType,
@@ -18,6 +22,11 @@ const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
 const SUPER_ADMIN_ROLE_ID = 1n;
 const TENANT_ADMIN_ROLE_ID = 2n;
 const DEFAULT_PAGE_SIZE = 20;
+
+/** Lookup rows are seed data: ids never change while the app runs. */
+const LOOKUP_CACHE_TTL_MS = 10 * 60 * 1000;
+/** Role permission changes reach running instances within this window. */
+const PERMISSION_CACHE_TTL_MS = 30 * 1000;
 
 const PERMISSION_REQUEST = 'approval.request';
 const PERMISSION_REVIEW = 'approval.review';
@@ -30,17 +39,24 @@ interface Scope {
   roleId: bigint | null;
 }
 
-const REQUEST_INCLUDE = {
-  actionType: { select: { code: true } },
-  status: { select: { code: true } },
-} satisfies Prisma.ApprovalRequestInclude;
-
-type ApprovalRequestRow = Prisma.ApprovalRequestGetPayload<{
-  include: typeof REQUEST_INCLUDE;
-}>;
+/**
+ * Rows are read without joining lookup tables: status and action-type ids are
+ * turned into codes from an in-memory cache, which keeps list queries simple.
+ */
+type ApprovalRequestRow = ApprovalRequest;
 
 @Injectable()
 export class ApprovalRequestsService {
+  private readonly lookupCache = new TtlCache<string, bigint>(
+    LOOKUP_CACHE_TTL_MS,
+  );
+  private readonly lookupCodeCache = new TtlCache<bigint, string>(
+    LOOKUP_CACHE_TTL_MS,
+  );
+  private readonly permissionCache = new TtlCache<string, boolean>(
+    PERMISSION_CACHE_TTL_MS,
+  );
+
   constructor(private readonly db: DatabaseService) {}
 
   async list(
@@ -52,15 +68,34 @@ export class ApprovalRequestsService {
     const page = query.page || 1;
     const limit = query.limit || DEFAULT_PAGE_SIZE;
 
+    const emptyPage = {
+      data: [],
+      meta: { total: 0, page, limit, pages: 1 },
+    };
+
     const where: Prisma.ApprovalRequestWhereInput = {};
     if (scope.tenantId !== null) {
       where.tenantId = scope.tenantId;
     }
     if (query.status) {
-      where.status = { code: query.status.trim().toUpperCase() };
+      const statusId = await this.findLookupId(
+        'APPROVAL_STATUS',
+        query.status.trim().toUpperCase(),
+      );
+      if (statusId === null) {
+        return emptyPage; // Unknown status: nothing can match.
+      }
+      where.statusId = statusId;
     }
     if (query.action_type) {
-      where.actionType = { code: query.action_type.trim().toUpperCase() };
+      const actionTypeId = await this.findLookupId(
+        'APPROVAL_ACTION_TYPE',
+        query.action_type.trim().toUpperCase(),
+      );
+      if (actionTypeId === null) {
+        return emptyPage;
+      }
+      where.actionTypeId = actionTypeId;
     }
 
     const [total, rows] = await Promise.all([
@@ -70,12 +105,11 @@ export class ApprovalRequestsService {
         skip: (page - 1) * limit,
         take: limit,
         orderBy: this.parseSort(query.sort),
-        include: REQUEST_INCLUDE,
       }),
     ]);
 
     return {
-      data: rows.map((row) => this.toResponse(row)),
+      data: await Promise.all(rows.map((row) => this.toResponse(row))),
       meta: { total, page, limit, pages: Math.ceil(total / limit) || 1 },
     };
   }
@@ -150,7 +184,6 @@ export class ApprovalRequestsService {
           payload: (payload.payload ??
             Prisma.JsonNull) as Prisma.InputJsonValue,
         },
-        include: REQUEST_INCLUDE,
       });
       await this.writeAudit(tx, {
         tenantId,
@@ -181,7 +214,6 @@ export class ApprovalRequestsService {
 
     const existing = await this.db.approvalRequest.findUnique({
       where: { id },
-      include: REQUEST_INCLUDE,
     });
     if (!existing) {
       throw new NotFoundException(`Approval request ${idParam} not found`);
@@ -196,16 +228,15 @@ export class ApprovalRequestsService {
         'Maker cannot approve or reject their own request',
       );
     }
-    if (existing.status.code !== 'PENDING') {
-      throw new ConflictException(
-        `Approval request is already ${existing.status.code}`,
-      );
-    }
 
     const [pendingStatusId, newStatusId] = await Promise.all([
       this.lookupId('APPROVAL_STATUS', 'PENDING'),
       this.lookupId('APPROVAL_STATUS', decision),
     ]);
+    if (existing.statusId !== pendingStatusId) {
+      const current = await this.lookupCode(existing.statusId);
+      throw new ConflictException(`Approval request is already ${current}`);
+    }
 
     const updated = await this.db.$transaction(async (tx) => {
       // Guard against two checkers deciding the same request concurrently.
@@ -229,16 +260,16 @@ export class ApprovalRequestsService {
         diff: reason ? { reason } : undefined,
       });
 
-      return tx.approvalRequest.findUniqueOrThrow({
-        where: { id },
-        include: REQUEST_INCLUDE,
-      });
+      return tx.approvalRequest.findUniqueOrThrow({ where: { id } });
     });
 
     return this.toResponse(updated);
   }
 
-  /** Tenant/role from the user's active membership; cookies are fallbacks. */
+  /**
+   * Tenant/role from the user's primary active membership, which the auth
+   * guard already loaded for this request; cookies are fallbacks.
+   */
   private async resolveScope(
     user: AuthUser | undefined,
     cookieTenantId?: string,
@@ -248,16 +279,10 @@ export class ApprovalRequestsService {
       throw new UnauthorizedException('Authentication required');
     }
 
-    const membership = await this.db.membership.findFirst({
-      where: {
-        staffUserId: BigInt(user.id),
-        statusId: ACTIVE_MEMBERSHIP_STATUS_ID,
-      },
-      orderBy: { id: 'asc' },
-      select: { tenantId: true, roleId: true },
-    });
-
-    let tenantId = membership?.tenantId ?? null;
+    // A user without an active membership has no role.
+    const hasMembership = user.roleId !== null;
+    let tenantId =
+      hasMembership && user.tenantId ? BigInt(user.tenantId) : null;
     if (tenantId === null) {
       if (!user.isSuperAdmin) {
         throw new ForbiddenException('User is not assigned to a tenant');
@@ -270,7 +295,7 @@ export class ApprovalRequestsService {
 
     const roleFromCookie = cookieRoleId?.trim();
     const roleId =
-      membership?.roleId ??
+      (hasMembership ? BigInt(user.roleId!) : null) ??
       (roleFromCookie && /^\d+$/.test(roleFromCookie)
         ? BigInt(roleFromCookie)
         : null);
@@ -295,12 +320,17 @@ export class ApprovalRequestsService {
       return;
     }
 
+    const roleId = scope.roleId;
     const granted =
-      scope.roleId !== null &&
-      (await this.db.rolePermission.findFirst({
-        where: { roleId: scope.roleId, permission: { code: permissionCode } },
-        select: { roleId: true },
-      }));
+      roleId !== null &&
+      (await this.permissionCache.getOrLoad(
+        `${roleId}:${permissionCode}`,
+        async () =>
+          (await this.db.rolePermission.findFirst({
+            where: { roleId, permission: { code: permissionCode } },
+            select: { roleId: true },
+          })) !== null,
+      ));
     if (!granted) {
       throw new ForbiddenException(
         `Missing permission ${permissionCode} for this action`,
@@ -308,15 +338,18 @@ export class ApprovalRequestsService {
     }
   }
 
-  private async lookupId(group: string, code: string): Promise<bigint> {
-    const row = await this.db.lookupDtl.findFirst({
-      where: { code, lookupMst: { code: group } },
-      select: { id: true },
+  private lookupId(group: string, code: string): Promise<bigint> {
+    return this.lookupCache.getOrLoad(`${group}.${code}`, async () => {
+      const row = await this.db.lookupDtl.findFirst({
+        where: { code, lookupMst: { code: group } },
+        select: { id: true },
+      });
+      if (!row) {
+        // Rejections are never cached, so a later seed is picked up.
+        throw new NotFoundException(`Lookup ${group}.${code} not found`);
+      }
+      return row.id;
     });
-    if (!row) {
-      throw new NotFoundException(`Lookup ${group}.${code} not found`);
-    }
-    return row.id;
   }
 
   private async writeAudit(
@@ -347,17 +380,50 @@ export class ApprovalRequestsService {
     });
   }
 
-  private toResponse(row: ApprovalRequestRow) {
+  private async toResponse(row: ApprovalRequestRow) {
+    const [actionType, status] = await Promise.all([
+      this.lookupCode(row.actionTypeId),
+      this.lookupCode(row.statusId),
+    ]);
     return {
       id: Number(row.id),
       tenant_id: Number(row.tenantId),
       maker_id: Number(row.makerId),
       checker_id: row.checkerId !== null ? Number(row.checkerId) : null,
-      action_type: row.actionType.code,
+      action_type: actionType,
       payload: row.payload,
-      status: row.status.code,
+      status,
       reviewed_at: row.reviewedAt?.toISOString() ?? null,
     };
+  }
+
+  /** Code of a lookup row by id, from cache. */
+  private lookupCode(id: bigint): Promise<string> {
+    return this.lookupCodeCache.getOrLoad(id, async () => {
+      const row = await this.db.lookupDtl.findUnique({
+        where: { id },
+        select: { code: true },
+      });
+      if (!row) {
+        throw new NotFoundException(`Lookup ${id.toString()} not found`);
+      }
+      return row.code;
+    });
+  }
+
+  /** Like `lookupId`, but `null` for an unknown code (used by filters). */
+  private async findLookupId(
+    group: string,
+    code: string,
+  ): Promise<bigint | null> {
+    try {
+      return await this.lookupId(group, code);
+    } catch (error) {
+      if (error instanceof NotFoundException) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   private parseSort(

@@ -39,6 +39,21 @@ describe('ApprovalRequestsService', () => {
     tenantId: null,
   };
 
+  /** Seeded lookup rows, by code; the mock resolves both directions. */
+  const LOOKUP_IDS: Record<string, bigint> = {
+    PENDING: 1n,
+    APPROVED: 2n,
+    REJECTED: 3n,
+    REFUND_OVER_LIMIT: 10n,
+    STAFF: 20n,
+    CREATE: 21n,
+    APPROVE: 22n,
+    REJECT: 23n,
+    APPROVAL_REQUEST: 24n,
+  };
+  const codeOf = (id: bigint) =>
+    Object.keys(LOOKUP_IDS).find((code) => LOOKUP_IDS[code] === id);
+
   const row = (over: Record<string, unknown> = {}) => ({
     id: 5n,
     tenantId: 1n,
@@ -46,8 +61,8 @@ describe('ApprovalRequestsService', () => {
     checkerId: null,
     payload: { amount: 9000 },
     reviewedAt: null,
-    actionType: { code: 'REFUND_OVER_LIMIT' },
-    status: { code: 'PENDING' },
+    actionTypeId: LOOKUP_IDS.REFUND_OVER_LIMIT,
+    statusId: LOOKUP_IDS.PENDING,
     ...over,
   });
 
@@ -76,9 +91,14 @@ describe('ApprovalRequestsService', () => {
         ),
       },
       lookupDtl: {
-        findFirst: vi.fn(async ({ where }: any) => ({
-          id: BigInt(where.code.length),
-        })),
+        findFirst: vi.fn(async ({ where }: any) =>
+          LOOKUP_IDS[where.code] !== undefined
+            ? { id: LOOKUP_IDS[where.code] }
+            : null,
+        ),
+        findUnique: vi.fn(async ({ where }: any) =>
+          codeOf(where.id) ? { code: codeOf(where.id) } : null,
+        ),
       },
       approvalRequest: {
         count: vi.fn(),
@@ -183,11 +203,34 @@ describe('ApprovalRequestsService', () => {
 
       expect(mockDb.approvalRequest.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { tenantId: 1n, status: { code: 'PENDING' } },
+          where: { tenantId: 1n, statusId: LOOKUP_IDS.PENDING },
         }),
       );
       expect(result.meta).toEqual({ total: 1, page: 1, limit: 20, pages: 1 });
       expect(result.data[0]?.status).toBe('PENDING');
+    });
+
+    it('returns an empty page for an unknown status without querying', async () => {
+      const result = await service.list(
+        { ...query, status: 'nope' },
+        undefined,
+        baseUser,
+      );
+      expect(result).toEqual({
+        data: [],
+        meta: { total: 0, page: 1, limit: 20, pages: 1 },
+      });
+      expect(mockDb.approvalRequest.findMany).not.toHaveBeenCalled();
+    });
+
+    it('caches lookups across requests', async () => {
+      mockDb.approvalRequest.count.mockResolvedValue(1);
+      mockDb.approvalRequest.findMany.mockResolvedValue([row()]);
+
+      await service.list({ ...query, status: 'pending' }, undefined, baseUser);
+      await service.list({ ...query, status: 'pending' }, undefined, baseUser);
+      expect(mockDb.lookupDtl.findFirst).toHaveBeenCalledTimes(1);
+      expect(mockDb.lookupDtl.findUnique).toHaveBeenCalledTimes(2); // 2 codes
     });
 
     it('lets a super admin list across tenants', async () => {
@@ -238,7 +281,7 @@ describe('ApprovalRequestsService', () => {
       mockDb.tx.approvalRequest.findUniqueOrThrow.mockResolvedValue(
         row({
           checkerId: 20n,
-          status: { code: 'APPROVED' },
+          statusId: LOOKUP_IDS.APPROVED,
           reviewedAt: new Date('2026-11-29T10:00:00Z'),
         }),
       );
@@ -280,7 +323,7 @@ describe('ApprovalRequestsService', () => {
     });
 
     it('forbids a non-admin maker from deciding their own request', async () => {
-      membership = { tenantId: 1n, roleId: 3n };
+      const operationsManager: AuthUser = { ...baseUser, roleId: '3' };
       await expect(
         service.decide(
           '5',
@@ -288,7 +331,7 @@ describe('ApprovalRequestsService', () => {
           undefined,
           undefined,
           undefined,
-          baseUser,
+          operationsManager,
         ),
       ).rejects.toThrow(ForbiddenException);
       expect(mockDb.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
@@ -340,7 +383,7 @@ describe('ApprovalRequestsService', () => {
 
     it('conflicts when the request is no longer pending', async () => {
       mockDb.approvalRequest.findUnique.mockResolvedValue(
-        row({ status: { code: 'APPROVED' } }),
+        row({ statusId: LOOKUP_IDS.APPROVED }),
       );
       await expect(
         service.decide(

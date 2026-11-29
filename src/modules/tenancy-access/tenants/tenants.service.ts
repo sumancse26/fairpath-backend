@@ -19,7 +19,6 @@ import type {
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import { DatabaseService } from '../../../database/database.service.js';
 
-const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
 const TENANT_STATUS_LOOKUP_ID = 1;
 const PAYMENT_MODEL_LOOKUP_ID = 2;
 
@@ -514,11 +513,12 @@ export class TenantsService {
   }
 
   /**
-   * Resolves tenant/branch/role from the user's active Membership.
+   * Resolves tenant/branch/role from the user's primary active membership,
+   * which the auth guard already loaded for this request (no extra query).
    * Super admins without a tenant membership fall back to the tenant_id
    * cookie; if that is absent too, `tenantId` is null (all tenants).
    */
-  private async resolveMembershipScope(
+  private resolveMembershipScope(
     user: AuthUser | undefined,
     cookieTenantId?: string,
   ) {
@@ -526,14 +526,15 @@ export class TenantsService {
       throw new UnauthorizedException('Authentication required');
     }
 
-    const membership = await this.db.membership.findFirst({
-      where: {
-        staffUserId: BigInt(user.id),
-        statusId: ACTIVE_MEMBERSHIP_STATUS_ID,
-      },
-      orderBy: { id: 'asc' },
-      select: { tenantId: true, branchId: true, roleId: true },
-    });
+    // A user without an active membership has no role.
+    const membership =
+      user.roleId !== null
+        ? {
+            tenantId: user.tenantId ? BigInt(user.tenantId) : null,
+            branchId: user.branchId ? BigInt(user.branchId) : null,
+            roleId: BigInt(user.roleId),
+          }
+        : null;
 
     let tenantId = membership?.tenantId ?? null;
     if (tenantId === null) {

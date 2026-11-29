@@ -6,6 +6,7 @@ import {
   AuthenticationGuard,
   AuthenticationModule,
   type AuthenticationModuleOptions,
+  type Duration,
 } from '@nestjs/authentication';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
@@ -13,6 +14,7 @@ import { AppService } from './app.service.js';
 import { HealthController } from './health/health.controller.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { readTokenLifetimes } from './modules/auth/auth-settings.js';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard.js';
 import { TransformResponseInterceptor } from './common/interceptors/transform-response.interceptor.js';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
@@ -51,18 +53,18 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
           );
         }
         const issuer = config.get<string>('JWT_ISSUER') || undefined;
-        const ttl = (config.get<string>('JWT_EXPIRES_IN') || '15m') as any;
-        const refreshTtl = (config.get<string>('JWT_REFRESH_EXPIRES_IN') ||
-          '7d') as any;
+        const { accessTtl, refreshTtl, refreshAbsoluteTtl } =
+          readTokenLifetimes(config);
 
         return {
           accessToken: {
             key,
             ...(issuer ? { issuer } : {}),
-            ttl,
+            ttl: accessTtl as Duration,
           },
           refreshToken: {
-            ttl: refreshTtl,
+            ttl: refreshTtl as Duration,
+            absoluteTtl: refreshAbsoluteTtl as Duration,
           },
         };
       },

@@ -30,6 +30,7 @@ describe('AuthService', () => {
       issue: vi.fn(),
       refresh: vi.fn(),
       revoke: vi.fn(),
+      revokeAll: vi.fn(),
     };
 
     authService = new AuthService(mockDb as any, mockTokenService as any);
@@ -194,16 +195,28 @@ describe('AuthService', () => {
   });
 
   describe('refresh', () => {
-    it('returns new tokens', async () => {
-      mockTokenService.refresh.mockResolvedValue({
-        accessToken: 'new-access',
-        refreshToken: 'new-refresh',
-        expiresIn: 900,
-      });
+    const jwtFor = (sub: string) =>
+      `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`;
+    const rotated = (sub = '1') => ({
+      accessToken: jwtFor(sub),
+      refreshToken: 'new-refresh',
+      expiresIn: 900,
+    });
+    const activeUser = {
+      id: 1n,
+      email: 'user@test.com',
+      statusId: 15n,
+      memberships: [],
+    };
+
+    it('returns new tokens for an active user', async () => {
+      mockTokenService.refresh.mockResolvedValue(rotated());
+      mockDb.staffUser.findUnique.mockResolvedValue(activeUser);
 
       const result = await authService.refresh('old-token');
-      expect(result.accessToken).toBe('new-access');
+      expect(result.accessToken).toBe(rotated().accessToken);
       expect(result.refreshToken).toBe('new-refresh');
+      expect(mockTokenService.revokeAll).not.toHaveBeenCalled();
     });
 
     it('throws on invalid token', async () => {
@@ -212,6 +225,37 @@ describe('AuthService', () => {
       await expect(authService.refresh('invalid')).rejects.toThrow(
         'Invalid or expired refresh token',
       );
+    });
+
+    it('revokes every session of a suspended user', async () => {
+      mockTokenService.refresh.mockResolvedValue(rotated());
+      mockDb.staffUser.findUnique.mockResolvedValue({
+        ...activeUser,
+        statusId: 99n,
+      });
+
+      await expect(authService.refresh('old-token')).rejects.toThrow(
+        'Invalid or expired refresh token',
+      );
+      expect(mockTokenService.revokeAll).toHaveBeenCalledWith('1');
+    });
+
+    it('revokes sessions of a deleted user', async () => {
+      mockTokenService.refresh.mockResolvedValue(rotated());
+      mockDb.staffUser.findUnique.mockResolvedValue(null);
+
+      await expect(authService.refresh('old-token')).rejects.toThrow(
+        'Invalid or expired refresh token',
+      );
+      expect(mockTokenService.revokeAll).toHaveBeenCalledWith('1');
+    });
+
+    it('does not sign anyone out when the database fails', async () => {
+      mockTokenService.refresh.mockResolvedValue(rotated());
+      mockDb.staffUser.findUnique.mockRejectedValue(new Error('db down'));
+
+      await expect(authService.refresh('old-token')).rejects.toThrow('db down');
+      expect(mockTokenService.revokeAll).not.toHaveBeenCalled();
     });
   });
 

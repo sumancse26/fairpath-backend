@@ -1,6 +1,7 @@
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
@@ -160,6 +161,7 @@ model Agent {
   @@index([tenantId])
   @@index([branchId])
   @@index([statusId])
+  @@index([tenantId, id]) // tenant list, newest first
   @@map("agent")
 }
 
@@ -250,6 +252,7 @@ model StaffUser {
   @@index([statusId])
   @@index([createdById])
   @@index([updatedById])
+  @@index([tenantId, createdAt]) // tenant list, newest first
   @@map("staff_user")
 }
 
@@ -428,6 +431,7 @@ model ApprovalRequest {
   @@index([makerId])
   @@index([checkerId])
   @@index([statusId])
+  @@index([tenantId, id]) // tenant list, newest first
   @@map("approval_request")
 }
 
