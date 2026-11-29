@@ -7,6 +7,8 @@ export const createStaffUserSchema = z.object({
   phone: z.string().min(11, 'Phone is required'),
   full_name: z.string().min(3, 'Name is required'),
   tenant_id: z.number().min(1, 'Tenant is required'),
+  role_id: z.coerce.number().int().min(1, 'Role ID is required'),
+  branch_id: z.coerce.number().int().positive().nullable().optional(),
   status: z.number().default(15),
 });
 

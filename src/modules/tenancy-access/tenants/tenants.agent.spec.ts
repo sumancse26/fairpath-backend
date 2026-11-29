@@ -16,6 +16,7 @@ import type { AuthUser } from '../../auth/types/auth.types.js';
 describe('TenantsService - Agents', () => {
   let service: TenantsService;
   let mockDb: any;
+  let currentUser: AuthUser | undefined;
 
   const tenantUser: AuthUser = {
     id: '10',
@@ -62,8 +63,27 @@ describe('TenantsService - Agents', () => {
         count: vi.fn(),
         findMany: vi.fn(),
       },
+      // Active membership mirrors the calling user's tenant/branch/role claims.
+      membership: {
+        findFirst: vi.fn(async () => {
+          const u = currentUser;
+          if (!u || !u.tenantId) return null;
+          return {
+            tenantId: BigInt(u.tenantId),
+            branchId: u.branchId ? BigInt(u.branchId) : null,
+            roleId: u.roleId ? BigInt(u.roleId) : null,
+          };
+        }),
+      },
     };
     service = new TenantsService(mockDb);
+    for (const method of ['createAgent', 'getAgents'] as const) {
+      const original = service[method].bind(service) as (...a: any[]) => any;
+      (service as any)[method] = (...args: any[]) => {
+        currentUser = args[args.length - 1];
+        return original(...args);
+      };
+    }
   });
 
   describe('DTO schemas', () => {
@@ -249,6 +269,7 @@ describe('TenantsService - Agents', () => {
 
       expect(mockDb.tenant.findUnique).toHaveBeenCalledWith({
         where: { id: 1n },
+        select: { id: true },
       });
       expect(result).toEqual({
         id: '50',

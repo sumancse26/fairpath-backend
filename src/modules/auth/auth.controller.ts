@@ -15,12 +15,27 @@ import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service.js';
 import { loginSchema, type LoginDto } from './dto/login.dto.js';
-import { refreshTokenSchema, type RefreshTokenDto } from './dto/refresh-token.dto.js';
+import {
+  refreshTokenSchema,
+  type RefreshTokenDto,
+} from './dto/refresh-token.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../common/decorators/response-message.decorator.js';
 import type { AuthUser } from './types/auth.types.js';
+
+const ACCESS_TOKEN_COOKIE = 'access_token';
+const REFRESH_TOKEN_COOKIE = 'refresh_token';
+const USER_ID_COOKIE = 'user_id';
+const ROLE_COOKIE = 'role';
+const ROLE_ID_COOKIE = 'role_id';
+const TENANT_ID_COOKIE = 'tenant_id';
+
+const ACCESS_TOKEN_TTL_MS = 15 * 60 * 1000;
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Scoped to the API prefix so it is sent on every API version. */
+const REFRESH_COOKIE_PATH = '/api';
 
 @Controller('auth')
 export class AuthController {
@@ -46,7 +61,12 @@ export class AuthController {
   ) {
     const result = await this.authService.login(dto, ip);
 
-    this.setTokenCookies(res, result.accessToken, result.refreshToken, result.user);
+    this.setTokenCookies(
+      res,
+      result.accessToken,
+      result.refreshToken,
+      result.user,
+    );
 
     return {
       user: result.user,
@@ -65,7 +85,8 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const token = dto.refreshToken || this.extractCookie(req, 'refresh_token');
+    const token =
+      dto.refreshToken || this.extractCookie(req, REFRESH_TOKEN_COOKIE);
 
     if (!token) {
       throw new UnauthorizedException('Refresh token is required');
@@ -91,7 +112,8 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const token = dto.refreshToken || this.extractCookie(req, 'refresh_token');
+    const token =
+      dto.refreshToken || this.extractCookie(req, REFRESH_TOKEN_COOKIE);
 
     if (token) {
       await this.authService.logout(token);
@@ -109,8 +131,18 @@ export class AuthController {
   private extractCookie(req: Request, name: string): string | undefined {
     const cookieHeader = req?.headers?.cookie;
     if (!cookieHeader) return undefined;
-    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+    const match = cookieHeader.match(new RegExp(`(?:^|;\s*)${name}=([^;]+)`));
     return match ? decodeURIComponent(match[1]) : undefined;
+  }
+
+  private cookieOptions(overrides: { httpOnly: boolean; path?: string }) {
+    return {
+      secure: this.cookieSecure,
+      domain: this.cookieDomain,
+      sameSite: 'lax' as const,
+      path: '/',
+      ...overrides,
+    };
   }
 
   private setTokenCookies(
@@ -119,63 +151,56 @@ export class AuthController {
     refreshToken: string,
     user?: AuthUser,
   ): void {
-    const baseOptions = {
-      secure: this.cookieSecure,
-      domain: this.cookieDomain,
-      sameSite: 'lax' as const,
-      path: '/',
+    res.cookie(ACCESS_TOKEN_COOKIE, accessToken, {
+      ...this.cookieOptions({ httpOnly: true }),
+      maxAge: ACCESS_TOKEN_TTL_MS,
+    });
+    res.cookie(REFRESH_TOKEN_COOKIE, refreshToken, {
+      ...this.cookieOptions({ httpOnly: true, path: REFRESH_COOKIE_PATH }),
+      maxAge: REFRESH_TOKEN_TTL_MS,
+    });
+
+    if (!user) return;
+
+    const userCookie = {
+      ...this.cookieOptions({ httpOnly: false }),
+      maxAge: REFRESH_TOKEN_TTL_MS,
     };
+    res.cookie(USER_ID_COOKIE, user.id, userCookie);
 
-    res.cookie('access_token', accessToken, {
-      ...baseOptions,
-      httpOnly: true,
-      maxAge: 15 * 60 * 1000, // 15 minutes
-    });
-
-    res.cookie('refresh_token', refreshToken, {
-      ...baseOptions,
-      httpOnly: true,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      path: '/api', // Accessible across API versions
-    });
-
-    if (user) {
-      const userCookieOptions = {
-        ...baseOptions,
-        httpOnly: false,
-        maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      };
-
-      res.cookie('user_id', user.id, userCookieOptions);
-
-      const role = user.roleName || user.roleId;
-      if (role) {
-        res.cookie('role', role, userCookieOptions);
-      }
-      if (user.roleId) {
-        res.cookie('role_id', user.roleId, userCookieOptions);
-      }
-      if (user.tenantId) {
-        res.cookie('tenant_id', user.tenantId, userCookieOptions);
-      } else {
-        res.clearCookie('tenant_id', { ...baseOptions, httpOnly: false });
-      }
+    const role = user.roleName || user.roleId;
+    if (role) {
+      res.cookie(ROLE_COOKIE, role, userCookie);
+    }
+    if (user.roleId) {
+      res.cookie(ROLE_ID_COOKIE, user.roleId, userCookie);
+    }
+    if (user.tenantId) {
+      res.cookie(TENANT_ID_COOKIE, user.tenantId, userCookie);
+    } else {
+      res.clearCookie(
+        TENANT_ID_COOKIE,
+        this.cookieOptions({ httpOnly: false }),
+      );
     }
   }
 
   private clearTokenCookies(res: Response): void {
-    const baseOptions = {
-      secure: this.cookieSecure,
-      domain: this.cookieDomain,
-      sameSite: 'lax' as const,
-      path: '/',
-    };
-
-    res.clearCookie('access_token', { ...baseOptions, httpOnly: true });
-    res.clearCookie('refresh_token', { ...baseOptions, httpOnly: true, path: '/api' });
-    res.clearCookie('user_id', { ...baseOptions, httpOnly: false });
-    res.clearCookie('role', { ...baseOptions, httpOnly: false });
-    res.clearCookie('role_id', { ...baseOptions, httpOnly: false });
-    res.clearCookie('tenant_id', { ...baseOptions, httpOnly: false });
+    res.clearCookie(
+      ACCESS_TOKEN_COOKIE,
+      this.cookieOptions({ httpOnly: true }),
+    );
+    res.clearCookie(
+      REFRESH_TOKEN_COOKIE,
+      this.cookieOptions({ httpOnly: true, path: REFRESH_COOKIE_PATH }),
+    );
+    for (const name of [
+      USER_ID_COOKIE,
+      ROLE_COOKIE,
+      ROLE_ID_COOKIE,
+      TENANT_ID_COOKIE,
+    ]) {
+      res.clearCookie(name, this.cookieOptions({ httpOnly: false }));
+    }
   }
 }

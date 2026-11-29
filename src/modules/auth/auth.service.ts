@@ -26,21 +26,7 @@ export class AuthService {
     const { activeStaffId, activeMembershipId } =
       await this.getActiveStatusIds();
 
-    const user = (await this.db.staffUser.findUnique({
-      where: { email },
-      include: {
-        tenant: { select: { name: true } },
-        memberships: {
-          where: activeMembershipId
-            ? { statusId: activeMembershipId }
-            : undefined,
-          include: {
-            role: { select: { id: true, name: true } },
-            tenant: { select: { id: true, name: true } },
-          },
-        },
-      },
-    })) as StaffUserRecord | null;
+    const user = await this.findStaffUser({ email }, activeMembershipId);
 
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException('Invalid email or password');
@@ -91,7 +77,7 @@ export class AuthService {
     try {
       await this.tokenService.revoke(refreshToken);
     } catch {
-      // Already revoked — ignore
+      // Token already revoked or expired: logout is idempotent.
     }
   }
 
@@ -100,21 +86,10 @@ export class AuthService {
       const { activeStaffId, activeMembershipId } =
         await this.getActiveStatusIds();
 
-      const user = (await this.db.staffUser.findUnique({
-        where: { id: BigInt(id) },
-        include: {
-          tenant: { select: { name: true } },
-          memberships: {
-            where: activeMembershipId
-              ? { statusId: activeMembershipId }
-              : undefined,
-            include: {
-              role: { select: { id: true, name: true } },
-              tenant: { select: { id: true, name: true } },
-            },
-          },
-        },
-      })) as StaffUserRecord | null;
+      const user = await this.findStaffUser(
+        { id: BigInt(id) },
+        activeMembershipId,
+      );
 
       if (!user || !user.email) {
         return null;
@@ -128,6 +103,25 @@ export class AuthService {
     } catch {
       return null;
     }
+  }
+
+  private async findStaffUser(
+    where: { email: string } | { id: bigint },
+    activeMembershipId: number | bigint,
+  ): Promise<StaffUserRecord | null> {
+    return (await this.db.staffUser.findUnique({
+      where,
+      include: {
+        tenant: { select: { name: true } },
+        memberships: {
+          where: { statusId: activeMembershipId },
+          include: {
+            role: { select: { id: true, name: true } },
+            tenant: { select: { id: true, name: true } },
+          },
+        },
+      },
+    })) as StaffUserRecord | null;
   }
 
   private async getActiveStatusIds() {
