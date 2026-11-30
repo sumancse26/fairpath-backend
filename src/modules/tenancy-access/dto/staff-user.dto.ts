@@ -31,3 +31,36 @@ export const staffUserListQuerySchema = z.object({
 });
 
 export type StaffUserListQuerySchema = z.infer<typeof staffUserListQuerySchema>;
+
+const idList = z
+  .array(z.coerce.number().int().min(1))
+  .max(500)
+  .transform((ids) => [...new Set(ids)]);
+
+export const roleListQuerySchema = z.object({
+  tenant_id: z.coerce.number().int().min(1).optional(),
+  name: z.string().trim().optional(),
+});
+
+export type RoleListQuerySchema = z.infer<typeof roleListQuerySchema>;
+
+export const createRoleSchema = z.object({
+  name: z.string().trim().min(2, 'Role name is required').max(50),
+  tenant_id: z.coerce.number().int().min(1, 'Tenant is required'),
+  // New roles start empty unless permissions / menu features are given.
+  permission_ids: idList.optional().default([]),
+  feature_ids: idList.optional().default([]),
+});
+
+export type CreateRoleSchema = z.infer<typeof createRoleSchema>;
+
+export const updateRoleSchema = z.object({
+  name: z.string().trim().min(2).max(50).optional(),
+  // When given, these replace the role's current grants.
+  permission_ids: idList.optional(),
+  feature_ids: idList.optional(),
+});
+
+export type UpdateRoleSchema = z.infer<typeof updateRoleSchema>;
+
+export const roleIdParamSchema = z.coerce.number().int().min(1);

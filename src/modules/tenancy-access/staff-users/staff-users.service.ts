@@ -7,10 +7,15 @@ import {
 } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import type {
+  CreateRoleSchema,
   CreateStaffUserSchema,
+  RoleListQuerySchema,
   StaffUserListQuerySchema,
+  UpdateRoleSchema,
 } from '../dto/staff-user.dto.js';
 import { DatabaseService } from '../../../database/database.service.js';
+import type { Prisma } from '../../../generated/prisma/client.js';
+import { FEATURE_STATUS_ACTIVE } from '../../auth/nav-menu.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 
 const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
@@ -20,6 +25,30 @@ const TENANT_ADMIN_ROLE_NAME = 'tenant admin';
 const ACTIVE_STATUS_CODE = 'ACTIVE';
 const STAFF_STATUS_LOOKUP_CODE = 'STAFF_STATUS';
 const PASSWORD_SALT_ROUNDS = 10;
+const ROLE_MANAGE_DENIED =
+  'Only a tenant admin can manage roles for that tenant';
+
+const ROLE_SELECT = {
+  id: true,
+  tenantId: true,
+  name: true,
+  isSystem: true,
+  tenant: { select: { name: true } },
+  rolePermissions: {
+    select: { permission: { select: { id: true, code: true } } },
+    orderBy: { permission: { code: 'asc' } },
+  },
+  roleFeatures: { select: { featureId: true }, orderBy: { featureId: 'asc' } },
+  _count: { select: { memberships: true } },
+} satisfies Prisma.RoleSelect;
+
+type RoleRow = Prisma.RoleGetPayload<{ select: typeof ROLE_SELECT }>;
+
+/** Grants to write; `undefined` leaves that kind untouched. */
+interface RoleGrants {
+  permissions?: bigint[];
+  features?: bigint[];
+}
 
 interface StaffUserRow {
   id: bigint;
@@ -162,6 +191,286 @@ export class StaffUsersService {
     };
   }
 
+  async getRoles(query: RoleListQuerySchema, user: AuthUser) {
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+
+    const tenantId = this.resolveListTenantId(query.tenant_id, user);
+    const name = query.name?.trim();
+
+    const roles = await this.db.role.findMany({
+      where: {
+        // System roles are shared by every tenant.
+        ...(tenantId !== undefined && {
+          OR: [{ tenantId }, { tenantId: null }],
+        }),
+        ...(name && { name: { contains: name, mode: 'insensitive' } }),
+        // Tenant users can neither hold nor assign the platform role.
+        ...(!user.isSuperAdmin && {
+          id: { not: PLATFORM_SUPER_ADMIN_ROLE_ID },
+        }),
+      },
+      orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
+      select: ROLE_SELECT,
+    });
+    return roles.map((role) => this.toRoleItem(role));
+  }
+
+  async getRole(id: number, user: AuthUser) {
+    const role = await this.findVisibleRole(BigInt(id), user);
+    return this.toRoleItem(role);
+  }
+
+  async createRole(payload: CreateRoleSchema, user: AuthUser) {
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+
+    const tenantId = BigInt(payload.tenant_id);
+    const { isPlatformSuperAdmin } = await this.assertCanManageTenantStaff(
+      BigInt(user.id),
+      tenantId,
+      ROLE_MANAGE_DENIED,
+    );
+    await this.assertTenantExists(tenantId, payload.tenant_id);
+
+    const name = payload.name.trim();
+    await this.assertRoleNameAvailable(name, tenantId);
+    const grants = await this.resolveRoleGrants(
+      payload.permission_ids,
+      payload.feature_ids,
+      user,
+      isPlatformSuperAdmin,
+    );
+
+    const role = await this.db.$transaction(async (tx) => {
+      const created = await tx.role.create({
+        data: { name, tenantId, isSystem: false },
+        select: { id: true },
+      });
+      await this.writeRoleGrants(tx, created.id, grants, false);
+      return tx.role.findUniqueOrThrow({
+        where: { id: created.id },
+        select: ROLE_SELECT,
+      });
+    });
+    return this.toRoleItem(role);
+  }
+
+  async updateRole(id: number, payload: UpdateRoleSchema, user: AuthUser) {
+    const role = await this.findEditableRole(BigInt(id), user);
+    const { isPlatformSuperAdmin } = await this.assertCanManageTenantStaff(
+      BigInt(user.id),
+      role.tenantId,
+      ROLE_MANAGE_DENIED,
+    );
+
+    const name = payload.name?.trim();
+    if (name && name.toLowerCase() !== role.name.toLowerCase()) {
+      await this.assertRoleNameAvailable(name, role.tenantId, role.id);
+    }
+    const grants = await this.resolveRoleGrants(
+      payload.permission_ids,
+      payload.feature_ids,
+      user,
+      isPlatformSuperAdmin,
+    );
+
+    const updated = await this.db.$transaction(async (tx) => {
+      if (name) {
+        await tx.role.update({ where: { id: role.id }, data: { name } });
+      }
+      await this.writeRoleGrants(tx, role.id, grants, true);
+      return tx.role.findUniqueOrThrow({
+        where: { id: role.id },
+        select: ROLE_SELECT,
+      });
+    });
+    return this.toRoleItem(updated);
+  }
+
+  async deleteRole(id: number, user: AuthUser) {
+    const role = await this.findEditableRole(BigInt(id), user);
+    await this.assertCanManageTenantStaff(
+      BigInt(user.id),
+      role.tenantId,
+      ROLE_MANAGE_DENIED,
+    );
+
+    if (role._count.memberships > 0) {
+      throw new ConflictException(
+        'Role is assigned to staff users; reassign them before deleting it',
+      );
+    }
+
+    // role_features cascades on delete; role_permission does not.
+    await this.db.$transaction([
+      this.db.rolePermission.deleteMany({ where: { roleId: role.id } }),
+      this.db.role.delete({ where: { id: role.id } }),
+    ]);
+    return { id: role.id.toString() };
+  }
+
+  /** A role the user may see: system roles, or roles of their own tenant. */
+  private async findVisibleRole(id: bigint, user: AuthUser) {
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    const role = await this.db.role.findUnique({
+      where: { id },
+      select: ROLE_SELECT,
+    });
+    const visible =
+      role !== null &&
+      (user.isSuperAdmin ||
+        role.tenantId === null ||
+        (user.tenantId !== null && role.tenantId === BigInt(user.tenantId)));
+    if (!role || !visible) {
+      throw new NotFoundException(`Role ${id} not found`);
+    }
+    return role;
+  }
+
+  /** Only a tenant's custom roles can be changed or removed. */
+  private async findEditableRole(id: bigint, user: AuthUser) {
+    const role = await this.findVisibleRole(id, user);
+    if (role.isSystem || role.tenantId === null) {
+      throw new ForbiddenException('System roles cannot be changed');
+    }
+    return { ...role, tenantId: role.tenantId };
+  }
+
+  private async assertRoleNameAvailable(
+    name: string,
+    tenantId: bigint,
+    exceptId?: bigint,
+  ): Promise<void> {
+    const existing = await this.db.role.findFirst({
+      where: {
+        name: { equals: name, mode: 'insensitive' },
+        OR: [{ tenantId }, { tenantId: null }],
+        ...(exceptId !== undefined && { id: { not: exceptId } }),
+      },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException(`Role "${name}" already exists`);
+    }
+  }
+
+  /**
+   * Checks the requested ids exist and, for anyone but a platform super admin,
+   * that the user's own role holds every permission and feature handed out
+   * (no privilege escalation). `undefined` means "leave as is".
+   */
+  private async resolveRoleGrants(
+    permissionIds: number[] | undefined,
+    featureIds: number[] | undefined,
+    user: AuthUser,
+    isPlatformSuperAdmin: boolean,
+  ): Promise<RoleGrants> {
+    const permissions = permissionIds?.map(BigInt);
+    const features = featureIds?.map(BigInt);
+    const ownRoleId = user.roleId ? BigInt(user.roleId) : null;
+    if (!isPlatformSuperAdmin && !ownRoleId) {
+      if (permissions?.length || features?.length) {
+        throw new ForbiddenException('User has no role to grant from');
+      }
+    }
+    const fromOwnRole = !isPlatformSuperAdmin && ownRoleId !== null;
+
+    if (permissions?.length) {
+      const found = await this.db.permission.findMany({
+        where: {
+          id: { in: permissions },
+          ...(fromOwnRole && {
+            rolePermissions: { some: { roleId: ownRoleId } },
+          }),
+        },
+        select: { id: true },
+      });
+      this.assertAllFound(permissions, found, 'Permission');
+    }
+
+    if (features?.length) {
+      const found = await this.db.features.findMany({
+        where: {
+          id: { in: features },
+          status: FEATURE_STATUS_ACTIVE,
+          ...(fromOwnRole && { roleFeatures: { some: { roleId: ownRoleId } } }),
+        },
+        select: { id: true },
+      });
+      this.assertAllFound(features, found, 'Feature');
+    }
+
+    return { permissions, features };
+  }
+
+  private assertAllFound(
+    requested: bigint[],
+    found: { id: bigint }[],
+    label: string,
+  ): void {
+    const ok = new Set(found.map((row) => row.id));
+    const missing = requested.filter((id) => !ok.has(id));
+    if (missing.length) {
+      throw new ForbiddenException(
+        `${label} ${missing.join(', ')} not found or not yours to grant`,
+      );
+    }
+  }
+
+  private async writeRoleGrants(
+    tx: Prisma.TransactionClient,
+    roleId: bigint,
+    grants: RoleGrants,
+    replace: boolean,
+  ): Promise<void> {
+    if (grants.permissions) {
+      if (replace) {
+        await tx.rolePermission.deleteMany({ where: { roleId } });
+      }
+      if (grants.permissions.length) {
+        await tx.rolePermission.createMany({
+          data: grants.permissions.map((permissionId) => ({
+            roleId,
+            permissionId,
+          })),
+        });
+      }
+    }
+    if (grants.features) {
+      if (replace) {
+        await tx.roleFeatures.deleteMany({ where: { roleId } });
+      }
+      if (grants.features.length) {
+        await tx.roleFeatures.createMany({
+          data: grants.features.map((featureId) => ({ roleId, featureId })),
+        });
+      }
+    }
+  }
+
+  private toRoleItem(role: RoleRow) {
+    return {
+      id: role.id.toString(),
+      tenant_id: role.tenantId?.toString() ?? null,
+      tenant_name: role.tenant?.name ?? null,
+      name: role.name,
+      is_system: role.isSystem,
+      member_count: role._count.memberships,
+      permissions: role.rolePermissions.map(({ permission }) => ({
+        id: permission.id.toString(),
+        code: permission.code,
+      })),
+      feature_ids: role.roleFeatures.map(({ featureId }) =>
+        featureId.toString(),
+      ),
+    };
+  }
+
   /** Super admins may list any tenant; everyone else is limited to their own. */
   private resolveListTenantId(
     requestedTenantId: number | undefined,
@@ -190,6 +499,7 @@ export class StaffUsersService {
   private async assertCanManageTenantStaff(
     creatorId: bigint,
     tenantId: bigint,
+    deniedMessage = 'Only a tenant admin can create staff for that tenant',
   ): Promise<{ isPlatformSuperAdmin: boolean }> {
     const creator = await this.db.staffUser.findUnique({
       where: { id: creatorId },
@@ -224,9 +534,7 @@ export class StaffUsersService {
     );
 
     if (!isPlatformSuperAdmin && !isTenantAdmin) {
-      throw new ForbiddenException(
-        'Only a tenant admin can create staff for that tenant',
-      );
+      throw new ForbiddenException(deniedMessage);
     }
     return { isPlatformSuperAdmin };
   }
