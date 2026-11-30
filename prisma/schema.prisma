@@ -176,13 +176,15 @@ model Plan {
 }
 
 model PlanFeature {
-  planId     BigInt  @map("plan_id")
-  featureKey String  @db.VarChar(50) @map("feature_key")
-  config     Json?
-  isEnabled  Boolean @map("is_enabled")
-  plan       Plan    @relation("fk_7_plan_feature_plan_id", fields: [planId], references: [id])
+  planId    BigInt   @map("plan_id")
+  featureId BigInt   @map("feature_id")
+  config    Json?
+  isEnabled Boolean  @map("is_enabled")
+  plan      Plan     @relation("fk_7_plan_feature_plan_id", fields: [planId], references: [id])
+  feature   Features @relation("fk_plan_feature_feature_id", fields: [featureId], references: [id], onDelete: Cascade)
 
-  @@id([planId, featureKey])
+  @@id([planId, featureId])
+  @@index([featureId])
   @@map("plan_feature")
 }
 
@@ -247,6 +249,8 @@ model StaffUser {
   refunds                   Refund[]                  @relation("fk_132_refund_approved_by")
   crewMember                CrewMember?               @relation("fk_155_crew_member_staff_user_id")
   tripCrews                 TripCrew[]                @relation("fk_172_trip_crew_assigned_by")
+  createdFeatures           Features[]                @relation("fk_features_created_by")
+  updatedFeatures           Features[]                @relation("fk_features_updated_by")
 
   @@index([tenantId])
   @@index([statusId])
@@ -385,6 +389,7 @@ model Role {
   tenant          Tenant?          @relation("fk_13_role_tenant_id", fields: [tenantId], references: [id])
   memberships     Membership[]     @relation("fk_12_membership_role_id")
   rolePermissions RolePermission[] @relation("fk_14_role_permission_role_id")
+  roleFeatures    RoleFeatures[]   @relation("fk_rf_role")
 
   @@index([tenantId])
   @@map("role")
@@ -410,6 +415,52 @@ model RolePermission {
   @@id([roleId, permissionId])
   @@index([permissionId])
   @@map("role_permission")
+}
+
+// Application features: the navigation menu and the plan capabilities in one
+// table. `parent` points at another feature, so the rows form a tree; a row
+// with no parent is top level. status: 1 = active.
+//  - role_features: which roles see a feature in the menu.
+//  - plan_feature:  whether a plan includes a feature (feature_key rows such as
+//    MULTI_BRANCH, PROMOS); a feature the tenant's plan disables is hidden.
+model Features {
+  id          BigInt    @id @default(autoincrement()) @db.BigInt
+  featureKey  String?   @unique @map("feature_key") @db.VarChar(50) // stable code for plan / code checks
+  featureName String    @map("feature_name") @db.VarChar(200)
+  description String?   @db.Text
+  moduleName  String?   @map("module_name") @db.VarChar(100)
+  routeUrl    String?   @map("route_url") @db.VarChar(500)
+  status      Int?      @default(1) @db.SmallInt
+  createdAt   DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
+  createdBy   BigInt?   @map("created_by") @db.BigInt
+  updatedAt   DateTime? @map("updated_at") @db.Timestamp(6)
+  updatedBy   BigInt?   @map("updated_by") @db.BigInt
+  parent      BigInt?   @db.BigInt
+  featureIcon String?   @map("feature_icon") @db.Text
+  sortOrder   Int       @default(0) @map("sort_order") // menu order among siblings, ascending
+
+  parentFeature Features?      @relation("fk_features_parent", fields: [parent], references: [id], onDelete: Cascade)
+  children      Features[]     @relation("fk_features_parent")
+  creator       StaffUser?     @relation("fk_features_created_by", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater       StaffUser?     @relation("fk_features_updated_by", fields: [updatedBy], references: [id], onDelete: SetNull)
+  roleFeatures  RoleFeatures[] @relation("fk_rf_feature")
+  planFeatures  PlanFeature[]  @relation("fk_plan_feature_feature_id")
+
+  @@index([parent, sortOrder])
+  @@index([status])
+  @@map("features")
+}
+
+model RoleFeatures {
+  roleId    BigInt    @map("role_id") @db.BigInt
+  featureId BigInt    @map("feature_id") @db.BigInt
+  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
+  role      Role      @relation("fk_rf_role", fields: [roleId], references: [id], onDelete: Cascade)
+  feature   Features  @relation("fk_rf_feature", fields: [featureId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, featureId])
+  @@index([featureId])
+  @@map("role_features")
 }
 
 model ApprovalRequest {
@@ -969,13 +1020,6 @@ model Template {
   @@index([tenantId])
   @@index([productTypeId])
   @@map("template")
-}
-
-model Feature {
-  key         String  @id @db.VarChar(50)
-  description String? @db.Text
-
-  @@map("feature")
 }
 
 // Currency now has a numeric PK; all other tables store currency_id

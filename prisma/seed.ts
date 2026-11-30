@@ -1241,6 +1241,9 @@ const { lk, seedGlobalLookups, seedProductTypeLookups } =
 
 // ---------------------------------------------------------------------------
 // 1. PLANS & FEATURES
+// Plan capabilities are rows of `features` (see 3b) identified by feature_key.
+// Every key here must be placed in FEATURE_TREE; its description is stored on
+// that row. Runs after seedFeatures.
 // ---------------------------------------------------------------------------
 const FEATURES: [string, string][] = [
   ['MULTI_BRANCH', 'Operate multiple branches / counters under one tenant'],
@@ -1319,14 +1322,14 @@ const PLANS: {
 ];
 
 async function seedPlans() {
-  for (const [key, description] of FEATURES) {
-    await prisma.feature.upsert({
-      where: { key },
-      update: { description },
-      create: { key, description },
-    });
-  }
-  log(`${FEATURES.length} features`);
+  const featureIds = new Map(
+    (
+      await prisma.features.findMany({
+        where: { featureKey: { not: null } },
+        select: { id: true, featureKey: true },
+      })
+    ).map((f) => [f.featureKey, f.id]),
+  );
 
   for (const p of PLANS) {
     const plan = await prisma.plan.upsert({
@@ -1335,11 +1338,14 @@ async function seedPlans() {
       create: { code: p.code, name: p.name },
     });
     for (const [featureKey, f] of Object.entries(p.features)) {
+      const featureId = featureIds.get(featureKey);
+      if (!featureId)
+        throw new Error(`Unknown feature ${featureKey} in plan ${p.code}`);
       const data = { isEnabled: f.on, config: f.config ?? Prisma.JsonNull };
       await prisma.planFeature.upsert({
-        where: { planId_featureKey: { planId: plan.id, featureKey } },
+        where: { planId_featureId: { planId: plan.id, featureId } },
         update: data,
-        create: { planId: plan.id, featureKey, ...data },
+        create: { planId: plan.id, featureId, ...data },
       });
     }
   }
@@ -1567,6 +1573,281 @@ async function seedRoles(): Promise<Record<string, bigint>> {
   }
   log(`${ROLES.length} system roles with role_permission grants`);
   return roleIds;
+}
+
+// ---------------------------------------------------------------------------
+// 3b. FEATURES (navigation menu tree) + ROLE_FEATURES
+// Modules and features follow the API specification v1.1 (API_doc_v1.1):
+// each top-level row is one functional cluster (A-H) and its children are the
+// staff-facing resources that cluster exposes. Customer self-service and
+// machine-only endpoints (auth/login, customer OTP, payments/webhook) have no
+// menu entry.
+//
+//  - module_name is the cluster slug and also the route prefix; the rest of
+//    the route is the API resource path, e.g. /catalog/fare-rules.
+//  - A leaf is granted to every system role that holds `perm`; one without
+//    `perm` goes to every role. Modules need no grant: the API shows the
+//    parents of any granted child.
+//  - `key` marks a plan capability (FEATURES above). On a module it gates the
+//    whole cluster (e.g. Crew Management needs CREW_MANAGEMENT). Plan keys the
+//    API spec has no screen for are stored as hidden rows (see seedFeatures).
+// ---------------------------------------------------------------------------
+interface FeatureSeed {
+  name: string;
+  module?: string; // features inherit their module's slug
+  key?: string;
+  route?: string;
+  icon?: string;
+  perm?: string;
+  children?: FeatureSeed[];
+}
+
+/** A module (API cluster); children's routes are relative to `/<module>`. */
+const mod = (
+  name: string,
+  module: string,
+  icon: string,
+  children: FeatureSeed[],
+  key?: string,
+): FeatureSeed => ({
+  name,
+  module,
+  icon,
+  key,
+  children: children.map((c) => ({
+    ...c,
+    route: c.route ? `/${module}${c.route}` : undefined,
+  })),
+});
+
+/** A feature inside a module. `route` is relative, e.g. '/tenants'. */
+const screen = (
+  name: string,
+  route: string,
+  perm: string,
+  key?: string,
+): FeatureSeed => ({ name, route, perm, key });
+
+const FEATURE_TREE: FeatureSeed[] = [
+  { name: 'Dashboard', module: 'dashboard', route: '/dashboard', icon: 'home' },
+
+  // Cluster A: Tenancy & Access
+  mod('Tenancy & Access', 'tenancy-access', 'building', [
+    screen('Tenants', '/tenants', 'platform.tenant.manage'), // /tenants
+    screen('Branches', '/branches', 'branch.manage', 'MULTI_BRANCH'), // /tenants/{id}/branches
+    screen('Agents', '/agents', 'agent.manage', 'AGENT_NETWORK'), // /tenants/{id}/agents
+    screen('Plans', '/plans', 'platform.plan.manage'), // /plans
+    screen('Staff Users', '/staff-users', 'staff.manage'), // /staff-users
+    screen(
+      'Approval Requests',
+      '/approval-requests',
+      'approval.request',
+      'MAKER_CHECKER',
+    ),
+    screen('Audit Logs', '/audit-logs', 'audit.read'), // /audit-logs
+  ]),
+
+  // Cluster B: Customers & Integration
+  mod('Customers & Integration', 'customers-integration', 'users', [
+    screen('Customer Profiles', '/customers', 'customer.read'), // /customers
+    screen('Saved Travelers', '/saved-travelers', 'customer.read'), // /customers/saved-travelers
+    screen('API Keys', '/api-keys', 'apikey.manage', 'API_ACCESS'), // /api-keys
+    screen('Webhooks', '/webhooks', 'webhook.manage', 'WEBHOOKS'), // /webhooks
+  ]),
+
+  // Cluster C: Registries & Rules
+  mod('Registries & Rules', 'registries-rules', 'database', [
+    screen('Product Types', '/product-types', 'platform.config.manage'),
+    screen('Lookups', '/lookup-types', 'platform.config.manage'), // /lookup-types/{code}/values
+    screen(
+      'Attribute Definitions',
+      '/attribute-definitions',
+      'platform.config.manage',
+    ),
+    screen('Rules', '/rules', 'rule.manage'), // PRICE, REFUND, ELIGIBILITY, QUOTA
+    screen('Currencies', '/currencies', 'platform.config.manage'),
+    screen('Exchange Rates', '/exchange-rates', 'platform.config.manage'),
+  ]),
+
+  // Cluster D: Catalog
+  mod('Catalog', 'catalog', 'layers', [
+    screen('Locations', '/locations', 'catalog.read'),
+    screen('Offerings', '/offerings', 'catalog.read'),
+    screen('Layout Templates', '/layout-templates', 'catalog.read'), // publish: layout.publish
+    screen('Resources', '/resources', 'catalog.read'),
+    screen('Service Lines', '/service-lines', 'catalog.read'),
+    screen('Schedules', '/schedules', 'catalog.read'),
+    screen('Fare Rules', '/fare-rules', 'fare.manage'),
+    screen('Ancillaries', '/ancillaries', 'catalog.read'),
+  ]),
+
+  // Cluster E: Operations & Allocation
+  mod('Operations & Allocation', 'operations-allocation', 'calendar', [
+    screen('Trip Search', '/trips', 'trip.read'), // /trips/search
+    screen('Seat Map', '/seatmap', 'trip.read'), // /trips/{id}/seatmap
+    screen('Resource Swap', '/swap-resource', 'trip.change'), // /trips/{id}/swap-resource
+    screen('Holds', '/holds', 'hold.create'), // /holds, /holds/{id}/release
+    screen('Allocation', '/allocation', 'allocation.manage'), // /allocation/move-units
+  ]),
+
+  // Cluster F: Booking & Money
+  mod('Booking & Money', 'booking-money', 'ticket', [
+    screen('Bookings', '/bookings', 'booking.read'), // /bookings
+    screen('Booking Cancellation', '/cancellations', 'booking.cancel'), // /bookings/{id}/cancel
+    screen('Payments', '/payments', 'payment.read'), // /payments/initiate
+    screen('Ticket Verify & Board', '/tickets', 'booking.board'), // /tickets/{no}/verify|board
+    screen('Settlements', '/settlements', 'settlement.manage'), // /settlements
+  ]),
+
+  // Cluster G: Supplier Integration
+  mod(
+    'Supplier Integration',
+    'supplier-integration',
+    'plug',
+    [
+      screen(
+        'Supplier Connections',
+        '/supplier-connections',
+        'supplier.manage',
+      ),
+      screen('External Mappings', '/external-mappings', 'supplier.manage'),
+    ],
+    'SUPPLIER_INTEGRATION',
+  ),
+
+  // Cluster H: Crew Management
+  mod(
+    'Crew Management',
+    'crew-management',
+    'id-card',
+    [
+      screen('Crew Members', '/crew-members', 'crew.read'), // /crew-members
+      screen('Crew Documents', '/documents', 'crew.read'), // /crew-members/{id}/documents
+      screen('Crew Leaves', '/leaves', 'crew.read'), // /crew-members/{id}/leaves
+      screen('Trip Crew Roster', '/trip-crew', 'crew.read'), // /trips/{id}/crew
+    ],
+    'CREW_MANAGEMENT',
+  ),
+];
+
+async function seedFeatures(roleIds: Record<string, bigint>) {
+  const permCodes = new Set(ALL);
+  const descriptions = new Map(FEATURES);
+  const placedKeys = new Set<string>();
+  const seededIds: bigint[] = [];
+  let grants = 0;
+
+  const upsert = async (
+    items: FeatureSeed[],
+    parent: bigint | null,
+    parentModule: string | null,
+  ) => {
+    for (const [index, item] of items.entries()) {
+      if (item.perm && !permCodes.has(item.perm))
+        throw new Error(
+          `Unknown permission ${item.perm} in feature ${item.name}`,
+        );
+      if (item.key) {
+        if (!descriptions.has(item.key))
+          throw new Error(`Unknown feature key ${item.key} on ${item.name}`);
+        if (placedKeys.has(item.key))
+          throw new Error(`Feature key ${item.key} placed twice`);
+        placedKeys.add(item.key);
+      }
+      const moduleName = item.module ?? parentModule;
+      const data = {
+        featureName: item.name,
+        featureKey: item.key ?? null,
+        description: item.key ? (descriptions.get(item.key) ?? null) : null,
+        moduleName,
+        routeUrl: item.route ?? null,
+        featureIcon: item.icon ?? null,
+        parent,
+        // Siblings appear in FEATURE_TREE order (Dashboard first); steps of
+        // 10 leave room to insert items by hand.
+        sortOrder: (index + 1) * 10,
+        status: 1,
+      };
+      // Keyed rows match on feature_key (including rows the migration copied
+      // from the old `feature` table); others match on (name, parent).
+      const existing = await prisma.features.findFirst({
+        where: item.key
+          ? { featureKey: item.key }
+          : { featureName: item.name, parent },
+      });
+      const feature = existing
+        ? await prisma.features.update({
+            where: { id: existing.id },
+            data: { ...data, updatedAt: new Date() },
+          })
+        : await prisma.features.create({ data });
+      seededIds.push(feature.id);
+
+      if (item.children) {
+        await upsert(item.children, feature.id, moduleName);
+        continue;
+      }
+      for (const r of ROLES) {
+        if (item.perm && !r.perms.includes(item.perm)) continue;
+        const roleId = roleIds[r.name];
+        await prisma.roleFeatures.upsert({
+          where: { roleId_featureId: { roleId, featureId: feature.id } },
+          update: {},
+          create: { roleId, featureId: feature.id },
+        });
+        grants++;
+      }
+    }
+  };
+
+  await upsert(FEATURE_TREE, null, null);
+
+  // Plan capabilities with no screen in the API spec (e.g. PROMOS, LOYALTY)
+  // still need a row so plan_feature can reference them. They are stored
+  // top-level and hidden (status 0): plan checks use them, the menu does not.
+  let hidden = 0;
+  for (const [key, description] of FEATURES) {
+    if (placedKeys.has(key)) continue;
+    const data = {
+      featureName: key
+        .toLowerCase()
+        .split('_')
+        .map((w) => w[0].toUpperCase() + w.slice(1))
+        .join(' '),
+      featureKey: key,
+      description,
+      moduleName: null,
+      routeUrl: null,
+      featureIcon: null,
+      parent: null,
+      sortOrder: 0,
+      status: 0,
+    };
+    const existing = await prisma.features.findFirst({
+      where: { featureKey: key },
+    });
+    const feature = existing
+      ? await prisma.features.update({
+          where: { id: existing.id },
+          data: { ...data, updatedAt: new Date() },
+        })
+      : await prisma.features.create({ data });
+    seededIds.push(feature.id);
+    hidden++;
+  }
+
+  // Hide seed-made rows that are no longer in the tree (e.g. from an older
+  // version of this seed). Rows created by staff (created_by set) are kept.
+  const retired = await prisma.features.updateMany({
+    where: { id: { notIn: seededIds }, createdBy: null, status: 1 },
+    data: { status: 0, updatedAt: new Date() },
+  });
+
+  log(
+    `${seededIds.length - hidden} features with ${grants} role_features grants` +
+      (hidden ? `, ${hidden} plan-only (hidden)` : '') +
+      (retired.count ? `, ${retired.count} retired` : ''),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2885,7 +3166,10 @@ async function seedSuperAdmin(roleIds: Record<string, bigint>) {
     process.env.SUPERADMIN_EMAIL ?? 'superadmin@platform.example.com';
   const phone = process.env.SUPERADMIN_PHONE ?? '+8801700000000';
   const fullName = process.env.SUPERADMIN_NAME ?? 'Platform Super Admin';
-  if (process.env.NODE_ENV === 'production' && !process.env.SUPERADMIN_PASSWORD) {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    !process.env.SUPERADMIN_PASSWORD
+  ) {
     throw new Error('SUPERADMIN_PASSWORD must be set when seeding production');
   }
   const password = process.env.SUPERADMIN_PASSWORD ?? 'SuperAdmin@123!';
@@ -3365,9 +3649,10 @@ async function seedKycSubmissions(superAdmin: { id: bigint }) {
 async function main() {
   console.log('Seeding configuration data...');
   await seedGlobalLookups(); // lookup_mst + lookup_dtl (global). Must run first: everything below resolves ids via lk()
-  await seedPlans();
   await seedCurrencies();
   const roleIds = await seedRoles();
+  await seedFeatures(roleIds); // menu tree, plan capability keys, role grants
+  await seedPlans(); // needs features
   const ptIds = await seedProductTypes();
   await seedProductTypeLookups(ptIds); // lookup_dtl rows with product_type_id set (needs product type ids)
   await seedWorkflows(ptIds); // needs BOOKING_STATUS lookups (incl. EVENT overrides)
