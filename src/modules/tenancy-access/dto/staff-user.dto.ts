@@ -8,6 +8,10 @@ export const createStaffUserSchema = z.object({
     .string()
     .min(8, 'Password must be at least 8 characters')
     .max(72, 'Password must be at most 72 characters')
+    .refine(
+      (value) => Buffer.byteLength(value, 'utf8') <= 72,
+      'Password is too long (non-English characters take more than one byte)',
+    )
     .regex(/[a-z]/, 'Password needs a lowercase letter')
     .regex(/[A-Z]/, 'Password needs an uppercase letter')
     .regex(/\d/, 'Password needs a digit'),
@@ -27,6 +31,8 @@ export const staffUserListQuerySchema = z.object({
   tenant_id: z.coerce.number().int().min(1).optional(),
   status_id: z.coerce.number().int().min(1).optional(),
   status: z.string().trim().optional(),
+  // Matches name, email or phone (case-insensitive, partial).
+  search: z.string().trim().max(100).optional(),
   sort: z.string().optional().default('created_at:desc'),
 });
 

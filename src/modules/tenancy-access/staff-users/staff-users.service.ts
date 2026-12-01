@@ -76,11 +76,15 @@ export class StaffUsersService {
     const status = query.status?.trim();
     const { page, limit } = query;
 
-    const where: {
-      tenantId?: bigint;
-      statusId?: bigint;
-      status?: { code: string };
-    } = {};
+    const where: Prisma.StaffUserWhereInput = {};
+    const search = query.search?.trim();
+    if (search) {
+      where.OR = [
+        { fullName: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { phone: { contains: search } },
+      ];
+    }
     if (tenantId !== undefined) {
       where.tenantId = tenantId;
     }
@@ -115,8 +119,33 @@ export class StaffUsersService {
 
     return {
       data: staffUsers.map((staffUser) => this.toListItem(staffUser)),
-      meta: { total, page, limit, pages: Math.ceil(total / limit) || 1 },
+      meta: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit) || 1,
+        can_create: await this.canCreateStaff(user),
+      },
     };
+  }
+
+  /** Whether POST /staff-users would accept this user for their own tenant (drives the Add button). */
+  private async canCreateStaff(user: AuthUser): Promise<boolean> {
+    if (!user.tenantId) {
+      return false;
+    }
+    try {
+      await this.assertCanManageTenantStaff(
+        BigInt(user.id),
+        BigInt(user.tenantId),
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async createStaffUser(payload: CreateStaffUserSchema, creatorId: string) {
@@ -148,33 +177,43 @@ export class StaffUsersService {
       PASSWORD_SALT_ROUNDS,
     );
 
-    const { staffUser, membership } = await this.db.$transaction(async (tx) => {
-      const createdStaffUser = await tx.staffUser.create({
-        data: {
-          email,
-          phone: payload.phone.trim(),
-          fullName: payload.full_name.trim(),
-          passwordHash,
-          mfaEnabled: false,
-          statusId,
-          tenantId,
-          createdById: BigInt(creatorId),
-        },
-        include: { status: { select: { code: true } } },
-      });
+    const { staffUser, membership } = await this.db
+      .$transaction(async (tx) => {
+        const createdStaffUser = await tx.staffUser.create({
+          data: {
+            email,
+            phone: payload.phone.trim(),
+            fullName: payload.full_name.trim(),
+            passwordHash,
+            mfaEnabled: false,
+            statusId,
+            tenantId,
+            createdById: BigInt(creatorId),
+          },
+          include: { status: { select: { code: true } } },
+        });
 
-      const createdMembership = await tx.membership.create({
-        data: {
-          staffUserId: createdStaffUser.id,
-          tenantId,
-          branchId,
-          roleId,
-          statusId: ACTIVE_MEMBERSHIP_STATUS_ID,
-        },
-      });
+        const createdMembership = await tx.membership.create({
+          data: {
+            staffUserId: createdStaffUser.id,
+            tenantId,
+            branchId,
+            roleId,
+            statusId: ACTIVE_MEMBERSHIP_STATUS_ID,
+          },
+        });
 
-      return { staffUser: createdStaffUser, membership: createdMembership };
-    });
+        return { staffUser: createdStaffUser, membership: createdMembership };
+      })
+      .catch((error: unknown) => {
+        // Two creates with the same email can both pass assertEmailAvailable; the unique index decides.
+        if ((error as { code?: string } | null)?.code === 'P2002') {
+          throw new ConflictException(
+            'Staff user with this email already exists',
+          );
+        }
+        throw error;
+      });
 
     return {
       id: staffUser.id.toString(),
