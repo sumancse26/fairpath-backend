@@ -22,6 +22,7 @@ import { TenantsModule } from './modules/tenancy-access/tenants/tenants.module.j
 import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-users.module.js';
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
 import { LocationsModule } from './modules/catalog/locations/locations.module.js';
+import { LookupsModule } from './modules/lookups/lookups.module.js';
 
 const MIN_JWT_SECRET_LENGTH = 32;
 
@@ -88,6 +89,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     StaffUsersModule,
     ApprovalRequestsModule,
     LocationsModule,
+    LookupsModule,
   ],
   controllers: [AppController, HealthController],
   providers: [

@@ -42,8 +42,26 @@ interface Scope {
 /**
  * Rows are read without joining lookup tables: status and action-type ids are
  * turned into codes from an in-memory cache, which keeps list queries simple.
+ * Maker and checker names are joined so clients can show who asked and who decided.
  */
-type ApprovalRequestRow = ApprovalRequest;
+const PEOPLE = {
+  maker: { select: { fullName: true } },
+  checker: { select: { fullName: true } },
+} satisfies Prisma.ApprovalRequestInclude;
+
+type ApprovalRequestRow = ApprovalRequest & {
+  maker?: { fullName: string } | null;
+  checker?: { fullName: string } | null;
+};
+
+/** Who is looking, to tell them per row whether they may approve or reject. */
+interface Viewer {
+  userId: bigint;
+  /** Has approval.review (or is a super admin). */
+  canReview: boolean;
+  /** May decide their own requests (super / tenant admin). */
+  isAdmin: boolean;
+}
 
 @Injectable()
 export class ApprovalRequestsService {
@@ -68,9 +86,15 @@ export class ApprovalRequestsService {
     const page = query.page || 1;
     const limit = query.limit || DEFAULT_PAGE_SIZE;
 
+    // Whether this user can raise a request (same checks as `create`), so clients can
+    // hide "New request" instead of letting the user fill in a form that is refused.
+    const canRequest =
+      scope.tenantId !== null &&
+      (await this.hasPermission(scope, PERMISSION_REQUEST));
+
     const emptyPage = {
       data: [],
-      meta: { total: 0, page, limit, pages: 1 },
+      meta: { total: 0, page, limit, pages: 1, can_request: canRequest },
     };
 
     const where: Prisma.ApprovalRequestWhereInput = {};
@@ -98,19 +122,30 @@ export class ApprovalRequestsService {
       where.actionTypeId = actionTypeId;
     }
 
-    const [total, rows] = await Promise.all([
+    const [total, rows, canReview] = await Promise.all([
       this.db.approvalRequest.count({ where }),
       this.db.approvalRequest.findMany({
         where,
         skip: (page - 1) * limit,
         take: limit,
         orderBy: this.parseSort(query.sort),
+        include: PEOPLE,
       }),
+      this.hasPermission(scope, PERMISSION_REVIEW),
     ]);
+    const viewer: Viewer | undefined = user
+      ? { userId: BigInt(user.id), canReview, isAdmin: this.isAdmin(scope) }
+      : undefined;
 
     return {
-      data: await Promise.all(rows.map((row) => this.toResponse(row))),
-      meta: { total, page, limit, pages: Math.ceil(total / limit) || 1 },
+      data: await Promise.all(rows.map((row) => this.toResponse(row, viewer))),
+      meta: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit) || 1,
+        can_request: canRequest,
+      },
     };
   }
 
@@ -184,6 +219,7 @@ export class ApprovalRequestsService {
           payload: (payload.payload ??
             Prisma.JsonNull) as Prisma.InputJsonValue,
         },
+        include: PEOPLE,
       });
       await this.writeAudit(tx, {
         tenantId,
@@ -260,7 +296,10 @@ export class ApprovalRequestsService {
         diff: reason ? { reason } : undefined,
       });
 
-      return tx.approvalRequest.findUniqueOrThrow({ where: { id } });
+      return tx.approvalRequest.findUniqueOrThrow({
+        where: { id },
+        include: PEOPLE,
+      });
     });
 
     return this.toResponse(updated);
@@ -312,26 +351,33 @@ export class ApprovalRequestsService {
     );
   }
 
-  private async assertPermission(
+  /** Super admins have every permission; others through their role (cached briefly). */
+  private async hasPermission(
     scope: Scope,
     permissionCode: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (scope.isSuperAdmin) {
-      return;
+      return true;
     }
-
     const roleId = scope.roleId;
-    const granted =
+    return (
       roleId !== null &&
-      (await this.permissionCache.getOrLoad(
+      this.permissionCache.getOrLoad(
         `${roleId}:${permissionCode}`,
         async () =>
           (await this.db.rolePermission.findFirst({
             where: { roleId, permission: { code: permissionCode } },
             select: { roleId: true },
           })) !== null,
-      ));
-    if (!granted) {
+      )
+    );
+  }
+
+  private async assertPermission(
+    scope: Scope,
+    permissionCode: string,
+  ): Promise<void> {
+    if (!(await this.hasPermission(scope, permissionCode))) {
       throw new ForbiddenException(
         `Missing permission ${permissionCode} for this action`,
       );
@@ -380,7 +426,11 @@ export class ApprovalRequestsService {
     });
   }
 
-  private async toResponse(row: ApprovalRequestRow) {
+  /**
+   * API shape of a request. With a `viewer` (list), `can_decide` says whether they may
+   * approve or reject it now: pending, has approval.review, and not their own unless admin.
+   */
+  private async toResponse(row: ApprovalRequestRow, viewer?: Viewer) {
     const [actionType, status] = await Promise.all([
       this.lookupCode(row.actionTypeId),
       this.lookupCode(row.statusId),
@@ -389,11 +439,19 @@ export class ApprovalRequestsService {
       id: Number(row.id),
       tenant_id: Number(row.tenantId),
       maker_id: Number(row.makerId),
+      maker_name: row.maker?.fullName ?? null,
       checker_id: row.checkerId !== null ? Number(row.checkerId) : null,
+      checker_name: row.checker?.fullName ?? null,
       action_type: actionType,
       payload: row.payload,
       status,
       reviewed_at: row.reviewedAt?.toISOString() ?? null,
+      ...(viewer && {
+        can_decide:
+          status === 'PENDING' &&
+          viewer.canReview &&
+          (row.makerId !== viewer.userId || viewer.isAdmin),
+      }),
     };
   }
 

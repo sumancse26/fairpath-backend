@@ -206,7 +206,13 @@ describe('ApprovalRequestsService', () => {
           where: { tenantId: 1n, statusId: LOOKUP_IDS.PENDING },
         }),
       );
-      expect(result.meta).toEqual({ total: 1, page: 1, limit: 20, pages: 1 });
+      expect(result.meta).toEqual({
+        total: 1,
+        page: 1,
+        limit: 20,
+        pages: 1,
+        can_request: true,
+      });
       expect(result.data[0]?.status).toBe('PENDING');
     });
 
@@ -218,9 +224,31 @@ describe('ApprovalRequestsService', () => {
       );
       expect(result).toEqual({
         data: [],
-        meta: { total: 0, page: 1, limit: 20, pages: 1 },
+        meta: { total: 0, page: 1, limit: 20, pages: 1, can_request: true },
       });
       expect(mockDb.approvalRequest.findMany).not.toHaveBeenCalled();
+    });
+
+    describe('can_request', () => {
+      const requestFlag = async (user: AuthUser) => {
+        mockDb.approvalRequest.count.mockResolvedValue(0);
+        mockDb.approvalRequest.findMany.mockResolvedValue([]);
+        return (await service.list(query, undefined, user)).meta.can_request;
+      };
+
+      it('is true with approval.request in a tenant', async () => {
+        expect(await requestFlag(baseUser)).toBe(true);
+      });
+
+      it('is false without approval.request', async () => {
+        grantedPermissions.delete('approval.request');
+        expect(await requestFlag(baseUser)).toBe(false);
+      });
+
+      it('is false for a super admin with no tenant (create needs one)', async () => {
+        membership = null;
+        expect(await requestFlag(superAdmin)).toBe(false);
+      });
     });
 
     it('caches lookups across requests', async () => {
@@ -231,6 +259,56 @@ describe('ApprovalRequestsService', () => {
       await service.list({ ...query, status: 'pending' }, undefined, baseUser);
       expect(mockDb.lookupDtl.findFirst).toHaveBeenCalledTimes(1);
       expect(mockDb.lookupDtl.findUnique).toHaveBeenCalledTimes(2); // 2 codes
+    });
+
+    describe('names and can_decide', () => {
+      const listed = async (user: AuthUser, over: Record<string, unknown> = {}) => {
+        mockDb.approvalRequest.count.mockResolvedValue(1);
+        mockDb.approvalRequest.findMany.mockResolvedValue([
+          row({ maker: { fullName: 'Maker' }, checker: null, ...over }),
+        ]);
+        return (await service.list(query, undefined, user)).data[0];
+      };
+
+      // A checker role (5), not an admin: the maker (10) and another checker (20).
+      const maker: AuthUser = { ...baseUser, roleId: '5', roleName: 'Finance Manager' };
+      const checker: AuthUser = { ...maker, id: '20' };
+
+      it('joins the maker and checker names', async () => {
+        const item = await listed(checker);
+        expect(mockDb.approvalRequest.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            include: {
+              maker: { select: { fullName: true } },
+              checker: { select: { fullName: true } },
+            },
+          }),
+        );
+        expect(item).toMatchObject({ maker_name: 'Maker', checker_name: null });
+      });
+
+      it('lets a checker decide someone else’s pending request', async () => {
+        expect((await listed(checker))?.can_decide).toBe(true);
+      });
+
+      it('stops a non-admin maker from deciding their own request', async () => {
+        expect((await listed(maker))?.can_decide).toBe(false);
+      });
+
+      it('lets a tenant admin decide their own request', async () => {
+        expect((await listed(baseUser))?.can_decide).toBe(true); // role 2
+      });
+
+      it('is false without approval.review', async () => {
+        grantedPermissions.delete('approval.review');
+        expect((await listed(checker))?.can_decide).toBe(false);
+      });
+
+      it('is false once decided', async () => {
+        expect(
+          (await listed(checker, { statusId: LOOKUP_IDS.APPROVED }))?.can_decide,
+        ).toBe(false);
+      });
     });
 
     it('lets a super admin list across tenants', async () => {

@@ -35,7 +35,8 @@ describe('LocationsService', () => {
     parent: { id: 1n, code: 'DHK', name: 'Dhaka' },
   };
 
-  const parse = (q: Record<string, unknown>) => locationListQuerySchema.parse(q);
+  const parse = (q: Record<string, unknown>) =>
+    locationListQuerySchema.parse(q);
 
   beforeEach(() => {
     mockDb = {
