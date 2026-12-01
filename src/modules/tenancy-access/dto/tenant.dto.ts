@@ -1,10 +1,30 @@
 import { z } from 'zod';
 
+const tenantName = z
+  .string()
+  .trim()
+  .min(1, 'Tenant name is required')
+  .max(100, 'Tenant name must be at most 100 characters');
+
+// Optional host name, e.g. 'greenline.com.bd': no scheme, path or spaces. Blank means none.
+const tenantDomain = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(255, 'Domain must be at most 255 characters')
+  .regex(
+    /^(?=.{1,255}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/,
+    'Enter a domain like example.com (no http:// or path)',
+  )
+  .or(z.literal(''))
+  .nullable()
+  .optional();
+
 export const createTenantSchema = z.object({
   id: z.number().nullable().optional(),
-  plan_id: z.number().min(1, 'Plan ID is required'),
-  name: z.string().min(1, 'Tenant name is required'),
-  domain: z.string().nullable().optional(),
+  plan_id: z.number().int().min(1, 'Plan ID is required'),
+  name: tenantName,
+  domain: tenantDomain,
 });
 
 export type CreateTenantType = z.infer<typeof createTenantSchema>;
@@ -14,16 +34,20 @@ export const tenantListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(10),
   sort: z.string().optional().default('created_at:desc'),
   status: z.string().optional(),
+  // Matches name or domain (case-insensitive, partial).
+  search: z.string().trim().max(100).optional(),
 });
 
 export type TenantListQueryType = z.infer<typeof tenantListQuerySchema>;
 
 export const updateTenantSchema = z.object({
-  plan_id: z.number().min(1, 'Plan ID is required'),
-  name: z.string().min(1, 'Tenant name is required'),
-  status_id: z.number().min(1, 'Status is required'),
-  payment_model_id: z.number().min(1, 'Payment model is required'),
-  domain: z.string().nullable().optional(),
+  plan_id: z.number().int().min(1, 'Plan ID is required'),
+  name: tenantName,
+  status_id: z.number().int().min(1, 'Status is required'),
+  payment_model_id: z.number().int().min(1, 'Payment model is required'),
+  domain: tenantDomain,
+  // The version the editor loaded; a different stored version means someone else saved first.
+  version: z.number().int().min(1).optional(),
 });
 
 export type UpdateTenantType = z.infer<typeof updateTenantSchema>;

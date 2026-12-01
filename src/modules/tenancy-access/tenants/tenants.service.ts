@@ -54,21 +54,7 @@ export class TenantsService {
     const name = payload.name.trim();
     const domain = payload.domain?.trim() || null;
 
-    const existing = await this.db.tenant.findFirst({
-      where: {
-        OR: [
-          { name: { equals: name, mode: 'insensitive' } },
-          ...(domain
-            ? [{ domain: { equals: domain, mode: 'insensitive' as const } }]
-            : []),
-        ],
-      },
-    });
-    if (existing) {
-      const field =
-        existing.name.toLowerCase() === name.toLowerCase() ? 'name' : 'domain';
-      throw new ConflictException(`Tenant with this ${field} already exists`);
-    }
+    await this.assertTenantUnique(name, domain);
 
     const [statusId, paymentModelId] = await Promise.all([
       this.findLookupId(TENANT_STATUS_LOOKUP_ID, 'TENANT_STATUS', 'APPLIED'),
@@ -97,7 +83,18 @@ export class TenantsService {
       DEFAULT_TENANT_PAGE_SIZE,
     );
 
-    const where = this.buildStatusFilter(query.status);
+    const search = query.search?.trim();
+    const where = {
+      ...this.buildStatusFilter(query.status),
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: 'insensitive' as const } },
+              { domain: { contains: search, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+    };
     const orderBy = this.buildOrderBy(
       query.sort,
       {
@@ -118,6 +115,7 @@ export class TenantsService {
         take: limit,
         orderBy,
         include: {
+          plan: { select: { code: true, name: true } },
           status: { select: { code: true } },
           paymentModel: { select: { code: true } },
         },
@@ -128,8 +126,12 @@ export class TenantsService {
       data: tenants.map((t) => ({
         id: Number(t.id),
         plan_id: Number(t.planId),
+        plan_code: t.plan.code,
+        plan_name: t.plan.name,
         name: t.name,
+        status_id: Number(t.statusId),
         status: t.status.code,
+        payment_model_id: Number(t.paymentModelId),
         payment_model: t.paymentModel.code,
         domain: t.domain,
         created_at: t.createdAt.toISOString(),
@@ -151,28 +153,76 @@ export class TenantsService {
     );
 
     const tenantId = this.parseNumericId(tenantIdParam, 'Invalid tenant ID');
-    const tenantExists = await this.db.tenant.findUnique({
+    const current = await this.db.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true },
+      select: { id: true, version: true },
     });
-    if (!tenantExists) {
+    if (!current) {
       throw new NotFoundException(`Tenant ${tenantIdParam} not found`);
+    }
+    if (payload.version !== undefined && payload.version !== current.version) {
+      throw new ConflictException(
+        'This tenant was changed by someone else. Reload and try again.',
+      );
     }
 
     const plan = await this.findPlanOrFail(payload.plan_id);
+    const name = payload.name.trim();
+    const domain = payload.domain?.trim() || null;
+    await this.assertTenantUnique(name, domain, tenantId);
+    const [statusId, paymentModelId] = await Promise.all([
+      this.assertLookupInGroup(
+        payload.status_id,
+        TENANT_STATUS_LOOKUP_ID,
+        'Tenant status',
+      ),
+      this.assertLookupInGroup(
+        payload.payment_model_id,
+        PAYMENT_MODEL_LOOKUP_ID,
+        'Payment model',
+      ),
+    ]);
 
-    const tenant = await this.db.tenant.update({
-      where: { id: tenantId },
+    // The version in the filter makes the check-and-save atomic: a save that slipped in since
+    // our read leaves nothing to update.
+    const { count } = await this.db.tenant.updateMany({
+      where: { id: tenantId, version: current.version },
       data: {
         planId: plan.id,
-        name: payload.name.trim(),
-        domain: payload.domain?.trim() || null,
-        statusId: BigInt(payload.status_id),
-        paymentModelId: BigInt(payload.payment_model_id),
+        name,
+        domain,
+        statusId,
+        paymentModelId,
+        version: { increment: 1 },
       },
     });
+    if (count === 0) {
+      throw new ConflictException(
+        'This tenant was changed by someone else. Reload and try again.',
+      );
+    }
 
+    const tenant = await this.db.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+    });
     return this.toTenantSummary(tenant);
+  }
+
+  /** Plans a tenant can be put on, for the plan dropdown. */
+  async getPlans(user?: AuthUser) {
+    this.assertPlatformSuperAdmin(
+      user,
+      'Only platform Super Admins can view plans',
+    );
+    const plans = await this.db.plan.findMany({
+      orderBy: { id: 'asc' },
+      select: { id: true, code: true, name: true },
+    });
+    return plans.map((p) => ({
+      id: Number(p.id),
+      code: p.code,
+      name: p.name,
+    }));
   }
 
   async getTenantDetails(idParam: string, user?: AuthUser) {
@@ -609,6 +659,46 @@ export class TenantsService {
   // ---------------------------------------------------------------------------
   // Lookup & entity helpers
   // ---------------------------------------------------------------------------
+
+  /** A tenant name or domain is taken (case-insensitive) by another tenant. */
+  private async assertTenantUnique(
+    name: string,
+    domain: string | null,
+    excludeId?: bigint,
+  ) {
+    const existing = await this.db.tenant.findFirst({
+      where: {
+        ...(excludeId !== undefined ? { id: { not: excludeId } } : {}),
+        OR: [
+          { name: { equals: name, mode: 'insensitive' } },
+          ...(domain
+            ? [{ domain: { equals: domain, mode: 'insensitive' as const } }]
+            : []),
+        ],
+      },
+    });
+    if (existing) {
+      const field =
+        existing.name.toLowerCase() === name.toLowerCase() ? 'name' : 'domain';
+      throw new ConflictException(`Tenant with this ${field} already exists`);
+    }
+  }
+
+  /** The id must be a value of the given lookup group (e.g. TENANT_STATUS), not any lookup row. */
+  private async assertLookupInGroup(
+    id: number,
+    lookupMstId: number,
+    label: string,
+  ): Promise<bigint> {
+    const detail = await this.db.lookupDtl.findFirst({
+      where: { id: BigInt(id), lookupMstId: BigInt(lookupMstId) },
+      select: { id: true },
+    });
+    if (!detail) {
+      throw new BadRequestException(`${label} ${id} is not valid`);
+    }
+    return detail.id;
+  }
 
   private async findPlanOrFail(planId: number) {
     const plan = await this.db.plan.findUnique({

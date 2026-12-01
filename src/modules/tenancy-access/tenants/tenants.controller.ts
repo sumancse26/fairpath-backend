@@ -107,6 +107,12 @@ export class TenantsController {
     return this.tenantService.getAgents(query, cookieTenantId, user);
   }
 
+  @Get('plans')
+  @ResponseMessage('Plans retrieved successfully')
+  async getPlans(@CurrentUser() user?: AuthUser) {
+    return this.tenantService.getPlans(user);
+  }
+
   @Get(':id')
   @HttpCode(HttpStatus.OK)
   @ResponseMessage('Tenant Details')
