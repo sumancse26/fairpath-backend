@@ -3249,7 +3249,7 @@ async function seedTenants(
       branch: {
         code: 'GL-DHK-01',
         name: 'Arambagh Central Terminal',
-        city: 'Dhaka',
+        cityCode: 'DHAKA', // location.code (seedLocations)
         address: '9/2 Outer Circular Road, Arambagh, Motijheel',
         phone: '+88029339623',
       },
@@ -3283,7 +3283,7 @@ async function seedTenants(
       branch: {
         code: 'SH-DHK-01',
         name: 'Panthapath Premium Counter',
-        city: 'Dhaka',
+        cityCode: 'DHAKA', // location.code (seedLocations)
         address: '63/C Lake Circus, Panthapath, Dhaka',
         phone: '+88029134045',
       },
@@ -3308,7 +3308,7 @@ async function seedTenants(
       branch: {
         code: 'SN-SDR-01',
         name: 'Sadarghat Terminal Gate 3',
-        city: 'Dhaka',
+        cityCode: 'DHAKA', // location.code (seedLocations)
         address: 'Sadarghat River Terminal, Old Dhaka',
         phone: '+8801911000001',
       },
@@ -3379,12 +3379,16 @@ async function seedTenants(
       where: { tenantId: tenant.id, code: t.branch.code },
     });
     if (!branch) {
+      const city = await prisma.location.findFirst({
+        where: { code: t.branch.cityCode },
+        select: { id: true },
+      });
       branch = await prisma.branch.create({
         data: {
           tenantId: tenant.id,
           code: t.branch.code,
           name: t.branch.name,
-          city: t.branch.city,
+          cityId: city?.id ?? null,
           address: t.branch.address,
           phone: t.branch.phone,
         },

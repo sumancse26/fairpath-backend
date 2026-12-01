@@ -21,6 +21,7 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { TenantsModule } from './modules/tenancy-access/tenants/tenants.module.js';
 import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-users.module.js';
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
+import { LocationsModule } from './modules/catalog/locations/locations.module.js';
 
 const MIN_JWT_SECRET_LENGTH = 32;
 
@@ -86,6 +87,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     TenantsModule,
     StaffUsersModule,
     ApprovalRequestsModule,
+    LocationsModule,
   ],
   controllers: [AppController, HealthController],
   providers: [

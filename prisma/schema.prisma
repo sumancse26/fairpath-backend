@@ -1,6 +1,6 @@
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
   previewFeatures = ["relationJoins"]
 }
 
@@ -24,18 +24,18 @@ datasource db {
 // ================================================================
 
 model Tenant {
-  id                     BigInt                  @id @default(autoincrement())
-  planId                 BigInt                  @map("plan_id")
-  name                   String                  @db.VarChar(100)
-  statusId               BigInt                  @map("status_id")         // TENANT_STATUS
-  paymentModelId         BigInt                  @map("payment_model_id")  // PAYMENT_MODEL
-  domain                 String?                 @db.VarChar(255)
-  createdAt              DateTime                @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt              DateTime                @updatedAt @db.Timestamptz(6) @map("updated_at")
-  version                Int                     @default(1)
+  id             BigInt   @id @default(autoincrement())
+  planId         BigInt   @map("plan_id")
+  name           String   @db.VarChar(100)
+  statusId       BigInt   @map("status_id") // TENANT_STATUS
+  paymentModelId BigInt   @map("payment_model_id") // PAYMENT_MODEL
+  domain         String?  @db.VarChar(255)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version        Int      @default(1)
 
-  status                 LookupDtl               @relation("lk_Tenant_status", fields: [statusId], references: [id])
-  paymentModel           LookupDtl               @relation("lk_Tenant_paymentModel", fields: [paymentModelId], references: [id])
+  status       LookupDtl @relation("lk_Tenant_status", fields: [statusId], references: [id])
+  paymentModel LookupDtl @relation("lk_Tenant_paymentModel", fields: [paymentModelId], references: [id])
 
   staffUsers             StaffUser[]             @relation("fk_staff_user_tenant_id")
   staffSessions          StaffSession[]          @relation("fk_staff_session_tenant_id")
@@ -122,10 +122,11 @@ model Branch {
   tenantId        BigInt           @map("tenant_id")
   code            String           @db.VarChar(50)
   name            String           @db.VarChar(100)
-  city            String?          @db.VarChar(100)
+  cityId          BigInt?          @map("city_id") // location (type CITY)
   address         String?          @db.Text
   phone           String?          @db.VarChar(30)
   tenant          Tenant           @relation("fk_4_branch_tenant_id", fields: [tenantId], references: [id])
+  city            Location?        @relation("fk_branch_city_id", fields: [cityId], references: [id])
   agents          Agent[]          @relation("fk_6_agent_branch_id")
   memberships     Membership[]     @relation("fk_11_membership_branch_id")
   tripUnits       TripUnit[]       @relation("fk_82_trip_unit_branch_id")
@@ -135,6 +136,7 @@ model Branch {
   crewMembers     CrewMember[]     @relation("fk_156_crew_member_branch_id")
 
   @@index([tenantId])
+  @@index([cityId])
   @@map("branch")
 }
 
@@ -147,7 +149,7 @@ model Agent {
   email           String?          @db.VarChar(100)
   creditLimit     BigInt           @map("credit_limit")
   currentBalance  BigInt           @map("current_balance")
-  commissionRate  Decimal          @db.Decimal(5, 2) @map("commission_rate")
+  commissionRate  Decimal          @map("commission_rate") @db.Decimal(5, 2)
   statusId        BigInt           @map("status_id") // AGENT_STATUS
   status          LookupDtl        @relation("lk_Agent_status", fields: [statusId], references: [id])
   tenant          Tenant           @relation("fk_5_agent_tenant_id", fields: [tenantId], references: [id])
@@ -195,7 +197,7 @@ model TenantSetting {
   scopeId     BigInt    @map("scope_id")
   key         String    @db.VarChar(100)
   value       Json?
-  updatedAt   DateTime  @updatedAt @db.Timestamptz(6) @map("updated_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   tenant      Tenant    @relation("fk_8_tenant_setting_tenant_id", fields: [tenantId], references: [id])
   scopeType   LookupDtl @relation("lk_TenantSetting_scopeType", fields: [scopeTypeId], references: [id])
 
@@ -205,52 +207,52 @@ model TenantSetting {
 }
 
 model StaffUser {
-  id                        BigInt                    @id @default(autoincrement())
-  email                     String?                   @unique @db.VarChar(100)
-  phone                     String?                   @db.VarChar(30)
-  fullName                  String                    @db.VarChar(100) @map("full_name")
-  passwordHash              String?                   @db.VarChar(255) @map("password_hash")
-  mfaEnabled                Boolean                   @map("mfa_enabled")
-  mfaSecret                 String?                   @db.VarChar(255) @map("mfa_secret")
-  statusId                  BigInt                    @map("status_id") // STAFF_STATUS
-  tenantId                  BigInt?                   @map("tenant_id")
+  id           BigInt  @id @default(autoincrement())
+  email        String? @unique @db.VarChar(100)
+  phone        String? @db.VarChar(30)
+  fullName     String  @map("full_name") @db.VarChar(100)
+  passwordHash String? @map("password_hash") @db.VarChar(255)
+  mfaEnabled   Boolean @map("mfa_enabled")
+  mfaSecret    String? @map("mfa_secret") @db.VarChar(255)
+  statusId     BigInt  @map("status_id") // STAFF_STATUS
+  tenantId     BigInt? @map("tenant_id")
 
   // Tracking & Activity Fields
-  lastLoginAt               DateTime?                 @db.Timestamptz(6) @map("last_login_at")
-  lastLoginIp               String?                   @db.VarChar(45) @map("last_login_ip")
-  lastActiveAt              DateTime?                 @db.Timestamptz(6) @map("last_active_at")
-  failedLoginAttempts       Int                       @default(0) @map("failed_login_attempts")
-  lockedUntil               DateTime?                 @db.Timestamptz(6) @map("locked_until")
-  createdById               BigInt?                   @map("created_by_id")
-  updatedById               BigInt?                   @map("updated_by_id")
+  lastLoginAt         DateTime? @map("last_login_at") @db.Timestamptz(6)
+  lastLoginIp         String?   @map("last_login_ip") @db.VarChar(45)
+  lastActiveAt        DateTime? @map("last_active_at") @db.Timestamptz(6)
+  failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime? @map("locked_until") @db.Timestamptz(6)
+  createdById         BigInt?   @map("created_by_id")
+  updatedById         BigInt?   @map("updated_by_id")
 
-  createdAt                 DateTime                  @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt                 DateTime                  @updatedAt @default(now()) @db.Timestamptz(6) @map("updated_at")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  status                    LookupDtl                 @relation("lk_StaffUser_status", fields: [statusId], references: [id])
-  createdByUser             StaffUser?                @relation("StaffCreatedBy", fields: [createdById], references: [id])
-  updatedByUser             StaffUser?                @relation("StaffUpdatedBy", fields: [updatedById], references: [id])
-  createdStaffUsers         StaffUser[]               @relation("StaffCreatedBy")
-  updatedStaffUsers         StaffUser[]               @relation("StaffUpdatedBy")
+  status            LookupDtl   @relation("lk_StaffUser_status", fields: [statusId], references: [id])
+  createdByUser     StaffUser?  @relation("StaffCreatedBy", fields: [createdById], references: [id])
+  updatedByUser     StaffUser?  @relation("StaffUpdatedBy", fields: [updatedById], references: [id])
+  createdStaffUsers StaffUser[] @relation("StaffCreatedBy")
+  updatedStaffUsers StaffUser[] @relation("StaffUpdatedBy")
 
-  tenant                    Tenant?                   @relation("fk_staff_user_tenant_id", fields: [tenantId], references: [id])
-  memberships               Membership[]              @relation("fk_9_membership_staff_user_id")
-  federatedIdentities       StaffFederatedIdentity[]  @relation("fk_staff_federated_identity_staff_user_id")
-  staffSessions             StaffSession[]            @relation("fk_staff_session_staff_user_id")
-  refreshTokens             StaffRefreshToken[]       @relation("fk_staff_refresh_token_staff_user_id")
-  kycSubmissions            KycSubmission[]           @relation("fk_kyc_submission_staff_user_id")
-  reviewedKycSubmissions    KycSubmission[]           @relation("fk_kyc_submission_reviewed_by_id")
-  approvalRequestsByMaker   ApprovalRequest[]         @relation("fk_17_approval_request_maker_id")
-  approvalRequestsByChecker ApprovalRequest[]         @relation("fk_18_approval_request_checker_id")
-  holds                     Hold[]                    @relation("fk_91_hold_staff_user_id")
-  allocationEvents          AllocationEvent[]         @relation("fk_102_allocation_event_actor_id")
-  tripChanges               TripChange[]              @relation("fk_105_trip_change_actor_id")
-  bookings                  Booking[]                 @relation("fk_110_booking_sold_by")
-  refunds                   Refund[]                  @relation("fk_132_refund_approved_by")
-  crewMember                CrewMember?               @relation("fk_155_crew_member_staff_user_id")
-  tripCrews                 TripCrew[]                @relation("fk_172_trip_crew_assigned_by")
-  createdFeatures           Features[]                @relation("fk_features_created_by")
-  updatedFeatures           Features[]                @relation("fk_features_updated_by")
+  tenant                    Tenant?                  @relation("fk_staff_user_tenant_id", fields: [tenantId], references: [id])
+  memberships               Membership[]             @relation("fk_9_membership_staff_user_id")
+  federatedIdentities       StaffFederatedIdentity[] @relation("fk_staff_federated_identity_staff_user_id")
+  staffSessions             StaffSession[]           @relation("fk_staff_session_staff_user_id")
+  refreshTokens             StaffRefreshToken[]      @relation("fk_staff_refresh_token_staff_user_id")
+  kycSubmissions            KycSubmission[]          @relation("fk_kyc_submission_staff_user_id")
+  reviewedKycSubmissions    KycSubmission[]          @relation("fk_kyc_submission_reviewed_by_id")
+  approvalRequestsByMaker   ApprovalRequest[]        @relation("fk_17_approval_request_maker_id")
+  approvalRequestsByChecker ApprovalRequest[]        @relation("fk_18_approval_request_checker_id")
+  holds                     Hold[]                   @relation("fk_91_hold_staff_user_id")
+  allocationEvents          AllocationEvent[]        @relation("fk_102_allocation_event_actor_id")
+  tripChanges               TripChange[]             @relation("fk_105_trip_change_actor_id")
+  bookings                  Booking[]                @relation("fk_110_booking_sold_by")
+  refunds                   Refund[]                 @relation("fk_132_refund_approved_by")
+  crewMember                CrewMember?              @relation("fk_155_crew_member_staff_user_id")
+  tripCrews                 TripCrew[]               @relation("fk_172_trip_crew_assigned_by")
+  createdFeatures           Features[]               @relation("fk_features_created_by")
+  updatedFeatures           Features[]               @relation("fk_features_updated_by")
 
   @@index([tenantId])
   @@index([statusId])
@@ -264,10 +266,10 @@ model StaffFederatedIdentity {
   id             BigInt    @id @default(autoincrement())
   staffUserId    BigInt    @map("staff_user_id")
   providerId     BigInt    @map("provider_id") // AUTH_PROVIDER
-  providerUserId String    @db.VarChar(255) @map("provider_user_id")
+  providerUserId String    @map("provider_user_id") @db.VarChar(255)
   profileData    Json?     @map("profile_data")
-  createdAt      DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt      DateTime  @updatedAt @db.Timestamptz(6) @map("updated_at")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   provider       LookupDtl @relation("lk_StaffFederatedIdentity_provider", fields: [providerId], references: [id])
   staffUser      StaffUser @relation("fk_staff_federated_identity_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
 
@@ -280,11 +282,11 @@ model StaffSession {
   id          BigInt    @id @default(autoincrement())
   tenantId    BigInt?   @map("tenant_id")
   staffUserId BigInt    @map("staff_user_id")
-  tokenHash   String    @db.VarChar(255) @map("token_hash")
-  ipAddress   String?   @db.VarChar(45) @map("ip_address")
-  userAgent   String?   @db.Text @map("user_agent")
-  expiresAt   DateTime? @db.Timestamptz(6) @map("expires_at")
-  createdAt   DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  tokenHash   String    @map("token_hash") @db.VarChar(255)
+  ipAddress   String?   @map("ip_address") @db.VarChar(45)
+  userAgent   String?   @map("user_agent") @db.Text
+  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   tenant      Tenant?   @relation("fk_staff_session_tenant_id", fields: [tenantId], references: [id], onDelete: Cascade)
   staffUser   StaffUser @relation("fk_staff_session_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
 
@@ -297,13 +299,13 @@ model StaffSession {
 /// A family is every rotation of one sign-in; reusing a used token revokes the family.
 model StaffRefreshToken {
   id              String    @id @db.VarChar(64)
-  familyId        String    @db.VarChar(64) @map("family_id")
+  familyId        String    @map("family_id") @db.VarChar(64)
   staffUserId     BigInt    @map("staff_user_id")
   claims          Json?
-  usedAt          DateTime? @db.Timestamptz(6) @map("used_at")
-  expiresAt       DateTime  @db.Timestamptz(6) @map("expires_at")
-  familyExpiresAt DateTime  @db.Timestamptz(6) @map("family_expires_at")
-  createdAt       DateTime  @db.Timestamptz(6) @map("created_at")
+  usedAt          DateTime? @map("used_at") @db.Timestamptz(6)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  familyExpiresAt DateTime  @map("family_expires_at") @db.Timestamptz(6)
+  createdAt       DateTime  @map("created_at") @db.Timestamptz(6)
   staffUser       StaffUser @relation("fk_staff_refresh_token_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
 
   @@index([familyId])
@@ -314,41 +316,41 @@ model StaffRefreshToken {
 
 /// Kept separate from the tokens so a revocation also covers tokens saved after it.
 model RefreshTokenFamilyRevocation {
-  familyId  String   @id @db.VarChar(64) @map("family_id")
-  expiresAt DateTime @db.Timestamptz(6) @map("expires_at")
-  revokedAt DateTime @default(now()) @db.Timestamptz(6) @map("revoked_at")
+  familyId  String   @id @map("family_id") @db.VarChar(64)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime @default(now()) @map("revoked_at") @db.Timestamptz(6)
 
   @@index([expiresAt])
   @@map("refresh_token_family_revocation")
 }
 
 model KycSubmission {
-  id                   BigInt           @id @default(autoincrement())
-  tenantId             BigInt?          @map("tenant_id")
-  staffUserId          BigInt?          @map("staff_user_id")
-  customerProfileId    BigInt?          @map("customer_profile_id")
-  kycTypeId            BigInt           @map("kyc_type_id")   // KYC_TYPE: STAFF, TENANT, CUSTOMER
-  idTypeId             BigInt           @map("id_type_id")    // KYC_ID_TYPE: NID, PASSPORT, DRIVING_LICENSE, TRADE_LICENSE, TIN
-  idNumberEncrypted    String?          @db.Text @map("id_number_encrypted")
-  idNumberMasked       String?          @db.VarChar(50) @map("id_number_masked")
-  documentUrls         String[]         @default([]) @db.Text @map("document_urls")
-  statusId             BigInt           @map("status_id")     // KYC_STATUS: PENDING, VERIFIED, REJECTED, RESUBMIT_REQUIRED
-  rejectionReason      String?          @db.Text @map("rejection_reason")
-  submittedAt          DateTime         @default(now()) @db.Timestamptz(6) @map("submitted_at")
-  reviewedAt           DateTime?        @db.Timestamptz(6) @map("reviewed_at")
-  reviewedById         BigInt?          @map("reviewed_by_id")
-  verificationMetadata Json?            @map("verification_metadata")
-  expiryDate           DateTime?        @db.Date @map("expiry_date")
-  createdAt            DateTime         @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt            DateTime         @updatedAt @default(now()) @db.Timestamptz(6) @map("updated_at")
+  id                   BigInt    @id @default(autoincrement())
+  tenantId             BigInt?   @map("tenant_id")
+  staffUserId          BigInt?   @map("staff_user_id")
+  customerProfileId    BigInt?   @map("customer_profile_id")
+  kycTypeId            BigInt    @map("kyc_type_id") // KYC_TYPE: STAFF, TENANT, CUSTOMER
+  idTypeId             BigInt    @map("id_type_id") // KYC_ID_TYPE: NID, PASSPORT, DRIVING_LICENSE, TRADE_LICENSE, TIN
+  idNumberEncrypted    String?   @map("id_number_encrypted") @db.Text
+  idNumberMasked       String?   @map("id_number_masked") @db.VarChar(50)
+  documentUrls         String[]  @default([]) @map("document_urls") @db.Text
+  statusId             BigInt    @map("status_id") // KYC_STATUS: PENDING, VERIFIED, REJECTED, RESUBMIT_REQUIRED
+  rejectionReason      String?   @map("rejection_reason") @db.Text
+  submittedAt          DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  reviewedAt           DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewedById         BigInt?   @map("reviewed_by_id")
+  verificationMetadata Json?     @map("verification_metadata")
+  expiryDate           DateTime? @map("expiry_date") @db.Date
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  kycType              LookupDtl        @relation("lk_KycSubmission_kycType", fields: [kycTypeId], references: [id])
-  idType               LookupDtl        @relation("lk_KycSubmission_idType", fields: [idTypeId], references: [id])
-  status               LookupDtl        @relation("lk_KycSubmission_status", fields: [statusId], references: [id])
-  tenant               Tenant?          @relation("fk_kyc_submission_tenant_id", fields: [tenantId], references: [id], onDelete: Cascade)
-  staffUser            StaffUser?       @relation("fk_kyc_submission_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
-  customerProfile      CustomerProfile? @relation("fk_kyc_submission_customer_profile_id", fields: [customerProfileId], references: [id], onDelete: Cascade)
-  reviewedBy           StaffUser?       @relation("fk_kyc_submission_reviewed_by_id", fields: [reviewedById], references: [id])
+  kycType         LookupDtl        @relation("lk_KycSubmission_kycType", fields: [kycTypeId], references: [id])
+  idType          LookupDtl        @relation("lk_KycSubmission_idType", fields: [idTypeId], references: [id])
+  status          LookupDtl        @relation("lk_KycSubmission_status", fields: [statusId], references: [id])
+  tenant          Tenant?          @relation("fk_kyc_submission_tenant_id", fields: [tenantId], references: [id], onDelete: Cascade)
+  staffUser       StaffUser?       @relation("fk_kyc_submission_staff_user_id", fields: [staffUserId], references: [id], onDelete: Cascade)
+  customerProfile CustomerProfile? @relation("fk_kyc_submission_customer_profile_id", fields: [customerProfileId], references: [id], onDelete: Cascade)
+  reviewedBy      StaffUser?       @relation("fk_kyc_submission_reviewed_by_id", fields: [reviewedById], references: [id])
 
   @@index([tenantId])
   @@index([staffUserId])
@@ -366,7 +368,7 @@ model Membership {
   branchId    BigInt?   @map("branch_id")
   roleId      BigInt    @map("role_id")
   statusId    BigInt    @map("status_id") // MEMBERSHIP_STATUS
-  createdAt   DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   status      LookupDtl @relation("lk_Membership_status", fields: [statusId], references: [id])
   staffUser   StaffUser @relation("fk_9_membership_staff_user_id", fields: [staffUserId], references: [id])
   tenant      Tenant?   @relation("fk_10_membership_tenant_id", fields: [tenantId], references: [id])
@@ -408,7 +410,7 @@ model Permission {
 model RolePermission {
   roleId       BigInt     @map("role_id")
   permissionId BigInt     @map("permission_id")
-  createdAt    DateTime   @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   role         Role       @relation("fk_14_role_permission_role_id", fields: [roleId], references: [id])
   permission   Permission @relation("fk_15_role_permission_permission_id", fields: [permissionId], references: [id])
 
@@ -470,8 +472,8 @@ model ApprovalRequest {
   checkerId    BigInt?    @map("checker_id")
   actionTypeId BigInt     @map("action_type_id") // APPROVAL_ACTION_TYPE
   payload      Json?
-  statusId     BigInt     @map("status_id")      // APPROVAL_STATUS
-  reviewedAt   DateTime?  @db.Timestamptz(6) @map("reviewed_at")
+  statusId     BigInt     @map("status_id") // APPROVAL_STATUS
+  reviewedAt   DateTime?  @map("reviewed_at") @db.Timestamptz(6)
   actionType   LookupDtl  @relation("lk_ApprovalRequest_actionType", fields: [actionTypeId], references: [id])
   status       LookupDtl  @relation("lk_ApprovalRequest_status", fields: [statusId], references: [id])
   tenant       Tenant     @relation("fk_16_approval_request_tenant_id", fields: [tenantId], references: [id])
@@ -489,15 +491,15 @@ model ApprovalRequest {
 model AuditLog {
   id           BigInt    @id @default(autoincrement())
   tenantId     BigInt?   @map("tenant_id")
-  actorTypeId  BigInt    @map("actor_type_id")  // ACTOR_TYPE
+  actorTypeId  BigInt    @map("actor_type_id") // ACTOR_TYPE
   actorId      BigInt    @map("actor_id")
-  actionId     BigInt    @map("action_id")      // AUDIT_ACTION
+  actionId     BigInt    @map("action_id") // AUDIT_ACTION
   entityTypeId BigInt    @map("entity_type_id") // ENTITY_TYPE
   entityId     BigInt    @map("entity_id")
   diff         Json?
-  ipAddress    String?   @db.VarChar(45) @map("ip_address")
-  userAgent    String?   @db.Text @map("user_agent")
-  createdAt    DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  ipAddress    String?   @map("ip_address") @db.VarChar(45)
+  userAgent    String?   @map("user_agent") @db.Text
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   actorType    LookupDtl @relation("lk_AuditLog_actorType", fields: [actorTypeId], references: [id])
   action       LookupDtl @relation("lk_AuditLog_action", fields: [actionId], references: [id])
   entityType   LookupDtl @relation("lk_AuditLog_entityType", fields: [entityTypeId], references: [id])
@@ -517,10 +519,10 @@ model CustomerIdentity {
   id                  BigInt                      @id @default(autoincrement())
   phone               String?                     @unique @db.VarChar(30)
   email               String?                     @unique @db.VarChar(100)
-  fullName            String                      @db.VarChar(100) @map("full_name")
-  passwordHash        String?                     @db.VarChar(255) @map("password_hash")
-  createdAt           DateTime                    @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt           DateTime                    @updatedAt @default(now()) @db.Timestamptz(6) @map("updated_at")
+  fullName            String                      @map("full_name") @db.VarChar(100)
+  passwordHash        String?                     @map("password_hash") @db.VarChar(255)
+  createdAt           DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   customerProfiles    CustomerProfile[]           @relation("fk_20_customer_profile_identity_id")
   customerSessions    CustomerSession[]           @relation("fk_25_customer_session_identity_id")
   federatedIdentities CustomerFederatedIdentity[] @relation("fk_customer_federated_identity_identity_id")
@@ -532,10 +534,10 @@ model CustomerFederatedIdentity {
   id             BigInt           @id @default(autoincrement())
   identityId     BigInt           @map("identity_id")
   providerId     BigInt           @map("provider_id") // AUTH_PROVIDER
-  providerUserId String           @db.VarChar(255) @map("provider_user_id")
+  providerUserId String           @map("provider_user_id") @db.VarChar(255)
   profileData    Json?            @map("profile_data")
-  createdAt      DateTime         @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt      DateTime         @updatedAt @db.Timestamptz(6) @map("updated_at")
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
   provider       LookupDtl        @relation("lk_CustomerFederatedIdentity_provider", fields: [providerId], references: [id])
   identity       CustomerIdentity @relation("fk_customer_federated_identity_identity_id", fields: [identityId], references: [id], onDelete: Cascade)
 
@@ -548,11 +550,11 @@ model CustomerProfile {
   id               BigInt            @id @default(autoincrement())
   tenantId         BigInt            @map("tenant_id")
   identityId       BigInt            @map("identity_id")
-  displayName      String            @db.VarChar(100) @map("display_name")
+  displayName      String            @map("display_name") @db.VarChar(100)
   consentMarketing Boolean           @map("consent_marketing")
   consentDataShare Boolean           @map("consent_data_share")
-  createdAt        DateTime          @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt        DateTime          @updatedAt @db.Timestamptz(6) @map("updated_at")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
   tenant           Tenant            @relation("fk_19_customer_profile_tenant_id", fields: [tenantId], references: [id])
   identity         CustomerIdentity  @relation("fk_20_customer_profile_identity_id", fields: [identityId], references: [id])
   savedTravelers   SavedTraveler[]   @relation("fk_22_saved_traveler_profile_id")
@@ -563,9 +565,9 @@ model CustomerProfile {
   loyaltyAccount   LoyaltyAccount?   @relation("fk_141_loyalty_account_profile_id")
   kycSubmissions   KycSubmission[]   @relation("fk_kyc_submission_customer_profile_id")
 
+  @@unique([tenantId, identityId])
   @@index([tenantId])
   @@index([identityId])
-  @@unique([tenantId, identityId])
   @@map("customer_profile")
 }
 
@@ -574,9 +576,9 @@ model SavedTraveler {
   tenantId               BigInt                  @map("tenant_id")
   profileId              BigInt                  @map("profile_id")
   name                   String                  @db.VarChar(100)
-  genderId               BigInt                  @map("gender_id")        // GENDER
-  dateOfBirth            DateTime?               @db.Date @map("date_of_birth")
-  nationalityId          BigInt                  @map("nationality_id")   // COUNTRY
+  genderId               BigInt                  @map("gender_id") // GENDER
+  dateOfBirth            DateTime?               @map("date_of_birth") @db.Date
+  nationalityId          BigInt                  @map("nationality_id") // COUNTRY
   travelerTypeId         BigInt                  @map("traveler_type_id") // TRAVELER_TYPE
   gender                 LookupDtl               @relation("lk_SavedTraveler_gender", fields: [genderId], references: [id])
   nationality            LookupDtl               @relation("lk_SavedTraveler_nationality", fields: [nationalityId], references: [id])
@@ -595,9 +597,9 @@ model SavedTravelerDocument {
   tenantId                BigInt        @map("tenant_id")
   savedTravelerId         BigInt        @map("saved_traveler_id")
   docTypeId               BigInt        @map("doc_type_id") // DOCUMENT_TYPE
-  documentNumberEncrypted String?       @db.Text @map("document_number_encrypted")
-  expiryDate              DateTime?     @db.Date @map("expiry_date")
-  countryId               BigInt        @map("country_id")  // COUNTRY
+  documentNumberEncrypted String?       @map("document_number_encrypted") @db.Text
+  expiryDate              DateTime?     @map("expiry_date") @db.Date
+  countryId               BigInt        @map("country_id") // COUNTRY
   docType                 LookupDtl     @relation("lk_SavedTravelerDocument_docType", fields: [docTypeId], references: [id])
   country                 LookupDtl     @relation("lk_SavedTravelerDocument_country", fields: [countryId], references: [id])
   tenant                  Tenant        @relation("fk_23_saved_traveler_document_tenant_id", fields: [tenantId], references: [id])
@@ -612,8 +614,8 @@ model CustomerSession {
   id         BigInt           @id @default(autoincrement())
   identityId BigInt           @map("identity_id")
   tenantId   BigInt           @map("tenant_id")
-  tokenHash  String           @db.VarChar(255) @map("token_hash")
-  expiresAt  DateTime?        @db.Timestamptz(6) @map("expires_at")
+  tokenHash  String           @map("token_hash") @db.VarChar(255)
+  expiresAt  DateTime?        @map("expires_at") @db.Timestamptz(6)
   identity   CustomerIdentity @relation("fk_25_customer_session_identity_id", fields: [identityId], references: [id])
   tenant     Tenant           @relation("fk_26_customer_session_tenant_id", fields: [tenantId], references: [id])
 
@@ -625,7 +627,7 @@ model CustomerSession {
 model SalesDomain {
   id         BigInt  @id @default(autoincrement())
   tenantId   BigInt  @map("tenant_id")
-  domainName String  @db.VarChar(255) @map("domain_name")
+  domainName String  @map("domain_name") @db.VarChar(255)
   isPrimary  Boolean @map("is_primary")
   isVerified Boolean @map("is_verified")
   tenant     Tenant  @relation("fk_27_sales_domain_tenant_id", fields: [tenantId], references: [id])
@@ -639,12 +641,12 @@ model ApiKey {
   tenantId       BigInt    @map("tenant_id")
   agentId        BigInt?   @map("agent_id")
   keyTypeId      BigInt    @map("key_type_id") // API_KEY_TYPE
-  publicKey      String    @db.VarChar(100) @map("public_key")
-  secretHash     String    @db.VarChar(255) @map("secret_hash")
-  allowedOrigins String[]  @default([]) @db.Text @map("allowed_origins")
+  publicKey      String    @map("public_key") @db.VarChar(100)
+  secretHash     String    @map("secret_hash") @db.VarChar(255)
+  allowedOrigins String[]  @default([]) @map("allowed_origins") @db.Text
   scopeIds       BigInt[]  @default([]) @map("scope_ids") // lookup_dtl ids of API_SCOPE
   isActive       Boolean   @map("is_active")
-  createdAt      DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   keyType        LookupDtl @relation("lk_ApiKey_keyType", fields: [keyTypeId], references: [id])
   tenant         Tenant    @relation("fk_28_api_key_tenant_id", fields: [tenantId], references: [id])
   agent          Agent?    @relation("fk_29_api_key_agent_id", fields: [agentId], references: [id])
@@ -670,11 +672,11 @@ model WebhookEndpoint {
 model OutboxEvent {
   id          BigInt    @id @default(autoincrement())
   tenantId    BigInt    @map("tenant_id")
-  topicId     BigInt    @map("topic_id")      // EVENT_TOPIC
+  topicId     BigInt    @map("topic_id") // EVENT_TOPIC
   eventTypeId BigInt    @map("event_type_id") // EVENT_TYPE
   payload     Json?
-  statusId    BigInt    @map("status_id")     // OUTBOX_STATUS
-  createdAt   DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  statusId    BigInt    @map("status_id") // OUTBOX_STATUS
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   topic       LookupDtl @relation("lk_OutboxEvent_topic", fields: [topicId], references: [id])
   eventType   LookupDtl @relation("lk_OutboxEvent_eventType", fields: [eventTypeId], references: [id])
   status      LookupDtl @relation("lk_OutboxEvent_status", fields: [statusId], references: [id])
@@ -690,7 +692,7 @@ model IdempotencyKey {
   key            String    @db.VarChar(100)
   responseStatus Int       @map("response_status") // HTTP status code (numeric, not a lookup)
   responseBody   Json?     @map("response_body")
-  expiresAt      DateTime? @db.Timestamptz(6) @map("expires_at")
+  expiresAt      DateTime? @map("expires_at") @db.Timestamptz(6)
   tenant         Tenant    @relation("fk_32_idempotency_key_tenant_id", fields: [tenantId], references: [id])
 
   @@id([tenantId, key])
@@ -712,36 +714,29 @@ model LookupMst {
   description String?     @db.Text
   isSystem    Boolean     @default(false) @map("is_system") // system groups cannot be deleted from UI
   isActive    Boolean     @default(true) @map("is_active")
-  createdAt   DateTime    @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt   DateTime    @updatedAt @db.Timestamptz(6) @map("updated_at")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
   details     LookupDtl[] @relation("fk_lookup_dtl_lookup_mst_id")
 
   @@map("lookup_mst")
 }
 
 model LookupDtl {
-  id            BigInt       @id @default(autoincrement())
-  lookupMstId   BigInt       @map("lookup_mst_id")
-  productTypeId BigInt?      @map("product_type_id") // NULL = global value, set = product-type-specific value
-  code          String       @db.VarChar(50)
-  label         String       @db.VarChar(100)
-  description   String?      @db.Text
-  sortOrder     Int          @default(0) @map("sort_order")
-  isSystem      Boolean      @default(false) @map("is_system")
-  isActive      Boolean      @default(true) @map("is_active")
-  metadata      Json?        // optional extras: color, icon, isTerminal, ISO code, etc.
-  createdAt     DateTime     @default(now()) @db.Timestamptz(6) @map("created_at")
-  updatedAt     DateTime     @updatedAt @db.Timestamptz(6) @map("updated_at")
+  id            BigInt   @id @default(autoincrement())
+  lookupMstId   BigInt   @map("lookup_mst_id")
+  productTypeId BigInt?  @map("product_type_id") // NULL = global value, set = product-type-specific value
+  code          String   @db.VarChar(50)
+  label         String   @db.VarChar(100)
+  description   String?  @db.Text
+  sortOrder     Int      @default(0) @map("sort_order")
+  isSystem      Boolean  @default(false) @map("is_system")
+  isActive      Boolean  @default(true) @map("is_active")
+  metadata      Json? // optional extras: color, icon, isTerminal, ISO code, etc.
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  lookupMst     LookupMst    @relation("fk_lookup_dtl_lookup_mst_id", fields: [lookupMstId], references: [id])
-  productType   ProductType? @relation("fk_35_lookup_value_product_type_id", fields: [productTypeId], references: [id])
-
-  // NOTE: Postgres treats NULLs as distinct, so also add a partial unique index in a SQL migration:
-  //   CREATE UNIQUE INDEX uq_lookup_dtl_global ON lookup_dtl (lookup_mst_id, code) WHERE product_type_id IS NULL;
-  @@unique([lookupMstId, productTypeId, code])
-  @@index([lookupMstId])
-  @@index([productTypeId])
-  @@map("lookup_dtl")
+  lookupMst   LookupMst    @relation("fk_lookup_dtl_lookup_mst_id", fields: [lookupMstId], references: [id])
+  productType ProductType? @relation("fk_35_lookup_value_product_type_id", fields: [productTypeId], references: [id])
 
   // ---------- back-relations (one per business column that points here) ----------
   // Cluster A
@@ -858,6 +853,13 @@ model LookupDtl {
   resourceCrewsByRole            ResourceCrew[]              @relation("lk_ResourceCrew_crewRole")
   tripCrewsByRole                TripCrew[]                  @relation("lk_TripCrew_crewRole")
   tripCrewsByDutyStatus          TripCrew[]                  @relation("lk_TripCrew_dutyStatus")
+
+  // NOTE: Postgres treats NULLs as distinct, so also add a partial unique index in a SQL migration:
+  //   CREATE UNIQUE INDEX uq_lookup_dtl_global ON lookup_dtl (lookup_mst_id, code) WHERE product_type_id IS NULL;
+  @@unique([lookupMstId, productTypeId, code])
+  @@index([lookupMstId])
+  @@index([productTypeId])
+  @@map("lookup_dtl")
 }
 
 model ProductType {
@@ -896,12 +898,12 @@ model AttributeDefinition {
   productTypeId BigInt?      @map("product_type_id")
   entityTypeId  BigInt       @map("entity_type_id") // ENTITY_TYPE
   key           String       @db.VarChar(100)
-  dataTypeId    BigInt       @map("data_type_id")   // DATA_TYPE
+  dataTypeId    BigInt       @map("data_type_id") // DATA_TYPE
   validation    Json?
   isRequired    Boolean      @map("is_required")
   isSearchable  Boolean      @map("is_searchable")
   isEncrypted   Boolean      @map("is_encrypted")
-  visibilityId  BigInt       @map("visibility_id")  // VISIBILITY
+  visibilityId  BigInt       @map("visibility_id") // VISIBILITY
   schemaVersion Int          @map("schema_version")
   isActive      Boolean      @map("is_active")
   entityType    LookupDtl    @relation("lk_AttributeDefinition_entityType", fields: [entityTypeId], references: [id])
@@ -914,15 +916,15 @@ model AttributeDefinition {
 }
 
 model PolicyDefinition {
-  id             BigInt       @id @default(autoincrement())
-  productTypeId  BigInt?      @map("product_type_id")
-  key            String       @db.VarChar(100)
-  valueTypeId    BigInt       @map("value_type_id") // DATA_TYPE
-  defaultValue   String?      @db.Text @map("default_value")
-  platformCap    String?      @db.Text @map("platform_cap")
-  allowedScopeIds BigInt[]    @default([]) @map("allowed_scope_ids") // lookup_dtl ids of SCOPE_TYPE
-  valueType      LookupDtl    @relation("lk_PolicyDefinition_valueType", fields: [valueTypeId], references: [id])
-  productType    ProductType? @relation("fk_37_policy_definition_product_type_id", fields: [productTypeId], references: [id])
+  id              BigInt       @id @default(autoincrement())
+  productTypeId   BigInt?      @map("product_type_id")
+  key             String       @db.VarChar(100)
+  valueTypeId     BigInt       @map("value_type_id") // DATA_TYPE
+  defaultValue    String?      @map("default_value") @db.Text
+  platformCap     String?      @map("platform_cap") @db.Text
+  allowedScopeIds BigInt[]     @default([]) @map("allowed_scope_ids") // lookup_dtl ids of SCOPE_TYPE
+  valueType       LookupDtl    @relation("lk_PolicyDefinition_valueType", fields: [valueTypeId], references: [id])
+  productType     ProductType? @relation("fk_37_policy_definition_product_type_id", fields: [productTypeId], references: [id])
 
   @@index([productTypeId])
   @@map("policy_definition")
@@ -959,7 +961,7 @@ model WorkflowTransition {
   workflowId           BigInt     @map("workflow_id")
   fromStatusId         BigInt     @map("from_status_id")
   toStatusId           BigInt     @map("to_status_id")
-  triggerName          String     @db.VarChar(100) @map("trigger_name")
+  triggerName          String     @map("trigger_name") @db.VarChar(100)
   requiredPermissionId BigInt     @map("required_permission_id")
   workflow             Workflow   @relation("fk_40_workflow_transition_workflow_id", fields: [workflowId], references: [id])
   fromStatus           LookupDtl  @relation("lk_WorkflowTransition_fromStatus", fields: [fromStatusId], references: [id])
@@ -977,14 +979,14 @@ model Rule {
   id                BigInt             @id @default(autoincrement())
   tenantId          BigInt?            @map("tenant_id")
   productTypeId     BigInt?            @map("product_type_id")
-  ruleTypeId        BigInt             @map("rule_type_id")  // RULE_TYPE
+  ruleTypeId        BigInt             @map("rule_type_id") // RULE_TYPE
   scopeTypeId       BigInt             @map("scope_type_id") // SCOPE_TYPE
   scopeId           BigInt             @map("scope_id")
   priority          Int
   condition         Json?
   action            Json?
-  validFrom         DateTime?          @db.Timestamptz(6) @map("valid_from")
-  validTo           DateTime?          @db.Timestamptz(6) @map("valid_to")
+  validFrom         DateTime?          @map("valid_from") @db.Timestamptz(6)
+  validTo           DateTime?          @map("valid_to") @db.Timestamptz(6)
   version           Int                @default(1)
   isActive          Boolean            @map("is_active")
   ruleType          LookupDtl          @relation("lk_Rule_ruleType", fields: [ruleTypeId], references: [id])
@@ -1005,8 +1007,8 @@ model Template {
   tenantId         BigInt?           @map("tenant_id")
   productTypeId    BigInt?           @map("product_type_id")
   templateTypeId   BigInt            @map("template_type_id") // TEMPLATE_TYPE
-  eventTypeId      BigInt            @map("event_type_id")    // EVENT_TYPE
-  localeId         BigInt            @map("locale_id")        // LOCALE
+  eventTypeId      BigInt            @map("event_type_id") // EVENT_TYPE
+  localeId         BigInt            @map("locale_id") // LOCALE
   subject          String            @db.VarChar(255)
   body             String?           @db.Text
   isActive         Boolean           @map("is_active")
@@ -1024,18 +1026,18 @@ model Template {
 
 // Currency now has a numeric PK; all other tables store currency_id
 model Currency {
-  id                   BigInt             @id @default(autoincrement())
-  code                 String             @unique @db.VarChar(3)
-  symbol               String             @db.VarChar(10)
-  exchangeRatesFrom    ExchangeRate[]     @relation("cur_ExchangeRate_from")
-  exchangeRatesTo      ExchangeRate[]     @relation("cur_ExchangeRate_to")
-  fareRules            FareRule[]         @relation("cur_FareRule_currency")
-  ancillaryOffers      AncillaryOffer[]   @relation("cur_AncillaryOffer_currency")
-  tripUnits            TripUnit[]         @relation("cur_TripUnit_currency")
-  holdItems            HoldItem[]         @relation("cur_HoldItem_currency")
-  bookings             Booking[]          @relation("cur_Booking_currency")
-  payments             Payment[]          @relation("cur_Payment_currency")
-  ledgerEntries        LedgerEntry[]      @relation("cur_LedgerEntry_currency")
+  id                BigInt           @id @default(autoincrement())
+  code              String           @unique @db.VarChar(3)
+  symbol            String           @db.VarChar(10)
+  exchangeRatesFrom ExchangeRate[]   @relation("cur_ExchangeRate_from")
+  exchangeRatesTo   ExchangeRate[]   @relation("cur_ExchangeRate_to")
+  fareRules         FareRule[]       @relation("cur_FareRule_currency")
+  ancillaryOffers   AncillaryOffer[] @relation("cur_AncillaryOffer_currency")
+  tripUnits         TripUnit[]       @relation("cur_TripUnit_currency")
+  holdItems         HoldItem[]       @relation("cur_HoldItem_currency")
+  bookings          Booking[]        @relation("cur_Booking_currency")
+  payments          Payment[]        @relation("cur_Payment_currency")
+  ledgerEntries     LedgerEntry[]    @relation("cur_LedgerEntry_currency")
 
   @@map("currency")
 }
@@ -1045,7 +1047,7 @@ model ExchangeRate {
   fromCurrencyId BigInt    @map("from_currency_id")
   toCurrencyId   BigInt    @map("to_currency_id")
   rate           Decimal   @db.Decimal(12, 6)
-  effectiveAt    DateTime? @db.Timestamptz(6) @map("effective_at")
+  effectiveAt    DateTime? @map("effective_at") @db.Timestamptz(6)
   fromCurrency   Currency  @relation("cur_ExchangeRate_from", fields: [fromCurrencyId], references: [id])
   toCurrency     Currency  @relation("cur_ExchangeRate_to", fields: [toCurrencyId], references: [id])
 
@@ -1066,13 +1068,14 @@ model Location {
   locationTypeId    BigInt        @map("location_type_id") // LOCATION_TYPE
   latitude          Decimal       @db.Decimal(10, 7)
   longitude         Decimal       @db.Decimal(10, 7)
-  timezoneId        BigInt        @map("timezone_id")      // TIMEZONE
+  timezoneId        BigInt        @map("timezone_id") // TIMEZONE
   locationType      LookupDtl     @relation("lk_Location_locationType", fields: [locationTypeId], references: [id])
   timezone          LookupDtl     @relation("lk_Location_timezone", fields: [timezoneId], references: [id])
   parent            Location?     @relation("fk_45_location_parent_id", fields: [parentId], references: [id])
   locationsByParent Location[]    @relation("fk_45_location_parent_id")
   serviceStops      ServiceStop[] @relation("fk_63_service_stop_location_id")
   tripStops         TripStop[]    @relation("fk_79_trip_stop_location_id")
+  branches          Branch[]      @relation("fk_branch_city_id")
 
   @@index([parentId])
   @@index([locationTypeId])
@@ -1106,7 +1109,7 @@ model Offering {
 
 model OfferingFeature {
   offeringId  BigInt   @map("offering_id")
-  featureCode String   @db.VarChar(50) @map("feature_code")
+  featureCode String   @map("feature_code") @db.VarChar(50)
   offering    Offering @relation("fk_48_offering_feature_offering_id", fields: [offeringId], references: [id])
 
   @@id([offeringId, featureCode])
@@ -1122,7 +1125,7 @@ model LayoutTemplate {
   totalCapacity Int            @map("total_capacity")
   statusId      BigInt         @map("status_id") // LAYOUT_STATUS
   version       Int            @default(1)
-  createdAt     DateTime       @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   status        LookupDtl      @relation("lk_LayoutTemplate_status", fields: [statusId], references: [id])
   tenant        Tenant         @relation("fk_49_layout_template_tenant_id", fields: [tenantId], references: [id])
   productType   ProductType    @relation("fk_50_layout_template_product_type_id", fields: [productTypeId], references: [id])
@@ -1144,15 +1147,15 @@ model LayoutCell {
   partNo                  Int            @map("part_no")
   rowIndex                Int            @map("row_index")
   colIndex                Int            @map("col_index")
-  cellTypeId              BigInt         @map("cell_type_id")   // CELL_TYPE
-  unitTypeId              BigInt         @map("unit_type_id")   // UNIT_TYPE
+  cellTypeId              BigInt         @map("cell_type_id") // CELL_TYPE
+  unitTypeId              BigInt         @map("unit_type_id") // UNIT_TYPE
   label                   String         @db.VarChar(30)
-  positionId              BigInt         @map("position_id")    // POSITION
+  positionId              BigInt         @map("position_id") // POSITION
   level                   Int
-  groupId                 String         @db.VarChar(50) @map("group_id")
-  priceTierId             BigInt         @map("price_tier_id")  // PRICE_TIER
+  groupId                 String         @map("group_id") @db.VarChar(50)
+  priceTierId             BigInt         @map("price_tier_id") // PRICE_TIER
   flagIds                 BigInt[]       @default([]) @map("flag_ids") // lookup_dtl ids of CELL_FLAG
-  sellModeId              BigInt         @map("sell_mode_id")   // SELL_MODE
+  sellModeId              BigInt         @map("sell_mode_id") // SELL_MODE
   capacity                Int
   attributes              Json?
   cellType                LookupDtl      @relation("lk_LayoutCell_cellType", fields: [cellTypeId], references: [id])
@@ -1175,7 +1178,7 @@ model Resource {
   productTypeId     BigInt             @map("product_type_id")
   offeringId        BigInt             @map("offering_id")
   identifier        String             @db.VarChar(100)
-  registrationNo    String             @db.VarChar(50) @map("registration_no")
+  registrationNo    String             @map("registration_no") @db.VarChar(50)
   statusId          BigInt             @map("status_id") // RESOURCE_STATUS
   attributes        Json?
   version           Int                @default(1)
@@ -1214,8 +1217,8 @@ model ResourceDocument {
   id         BigInt    @id @default(autoincrement())
   resourceId BigInt    @map("resource_id")
   docTypeId  BigInt    @map("doc_type_id") // RESOURCE_DOC_TYPE
-  documentNo String    @db.VarChar(100) @map("document_no")
-  expiryDate DateTime? @db.Date @map("expiry_date")
+  documentNo String    @map("document_no") @db.VarChar(100)
+  expiryDate DateTime? @map("expiry_date") @db.Date
   docType    LookupDtl @relation("lk_ResourceDocument_docType", fields: [docTypeId], references: [id])
   resource   Resource  @relation("fk_59_resource_document_resource_id", fields: [resourceId], references: [id])
 
@@ -1266,9 +1269,9 @@ model Schedule {
   serviceLineId BigInt      @map("service_line_id")
   resourceId    BigInt?     @map("resource_id")
   daysOfWeek    Int[]       @default([]) @map("days_of_week")
-  departureTime DateTime?   @db.Time(6) @map("departure_time")
-  validFrom     DateTime?   @db.Date @map("valid_from")
-  validTo       DateTime?   @db.Date @map("valid_to")
+  departureTime DateTime?   @map("departure_time") @db.Time(6)
+  validFrom     DateTime?   @map("valid_from") @db.Date
+  validTo       DateTime?   @map("valid_to") @db.Date
   tenant        Tenant      @relation("fk_64_schedule_tenant_id", fields: [tenantId], references: [id])
   serviceLine   ServiceLine @relation("fk_65_schedule_service_line_id", fields: [serviceLineId], references: [id])
   resource      Resource?   @relation("fk_66_schedule_resource_id", fields: [resourceId], references: [id])
@@ -1290,8 +1293,8 @@ model FareRule {
   condition       Json?
   priority        Int
   currencyId      BigInt       @map("currency_id")
-  validFrom       DateTime?    @db.Timestamptz(6) @map("valid_from")
-  validTo         DateTime?    @db.Timestamptz(6) @map("valid_to")
+  validFrom       DateTime?    @map("valid_from") @db.Timestamptz(6)
+  validTo         DateTime?    @map("valid_to") @db.Timestamptz(6)
   isActive        Boolean      @map("is_active")
   version         Int          @default(1)
   componentType   LookupDtl    @relation("lk_FareRule_componentType", fields: [componentTypeId], references: [id])
@@ -1359,14 +1362,14 @@ model Trip {
   productTypeId    BigInt            @map("product_type_id")
   serviceLineId    BigInt            @map("service_line_id")
   resourceId       BigInt?           @map("resource_id")
-  tripCode         String            @db.VarChar(50) @map("trip_code")
-  departureDate    DateTime?         @db.Date @map("departure_date")
-  statusId         BigInt            @map("status_id")      // TRIP_STATUS
+  tripCode         String            @map("trip_code") @db.VarChar(50)
+  departureDate    DateTime?         @map("departure_date") @db.Date
+  statusId         BigInt            @map("status_id") // TRIP_STATUS
   supplyModeId     BigInt            @map("supply_mode_id") // SUPPLY_MODE
   layoutSnapshot   Json?             @map("layout_snapshot")
   offeringSnapshot Json?             @map("offering_snapshot")
   policyVersion    Int               @map("policy_version")
-  createdAt        DateTime          @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   version          Int               @default(1)
   status           LookupDtl         @relation("lk_Trip_status", fields: [statusId], references: [id])
   supplyMode       LookupDtl         @relation("lk_Trip_supplyMode", fields: [supplyModeId], references: [id])
@@ -1394,8 +1397,8 @@ model TripStop {
   tripId       BigInt    @map("trip_id")
   seq          Int
   locationId   BigInt    @map("location_id")
-  scheduledArr DateTime? @db.Timestamptz(6) @map("scheduled_arr")
-  scheduledDep DateTime? @db.Timestamptz(6) @map("scheduled_dep")
+  scheduledArr DateTime? @map("scheduled_arr") @db.Timestamptz(6)
+  scheduledDep DateTime? @map("scheduled_dep") @db.Timestamptz(6)
   trip         Trip      @relation("fk_78_trip_stop_trip_id", fields: [tripId], references: [id])
   location     Location  @relation("fk_79_trip_stop_location_id", fields: [locationId], references: [id])
 
@@ -1411,11 +1414,11 @@ model TripUnit {
   branchId              BigInt?           @map("branch_id")
   agentId               BigInt?           @map("agent_id")
   parentUnitId          BigInt?           @map("parent_unit_id")
-  unitLabel             String            @db.VarChar(30) @map("unit_label")
-  cellTypeId            BigInt            @map("cell_type_id")        // CELL_TYPE
-  unitTypeId            BigInt            @map("unit_type_id")        // UNIT_TYPE
-  statusId              BigInt            @map("status_id")           // TRIP_UNIT_STATUS
-  poolId                BigInt            @map("pool_id")             // ALLOCATION_POOL
+  unitLabel             String            @map("unit_label") @db.VarChar(30)
+  cellTypeId            BigInt            @map("cell_type_id") // CELL_TYPE
+  unitTypeId            BigInt            @map("unit_type_id") // UNIT_TYPE
+  statusId              BigInt            @map("status_id") // TRIP_UNIT_STATUS
+  poolId                BigInt            @map("pool_id") // ALLOCATION_POOL
   eligibilityLockId     BigInt?           @map("eligibility_lock_id") // ELIGIBILITY_LOCK
   basePrice             BigInt            @map("base_price")
   currentPrice          BigInt            @map("current_price")
@@ -1461,8 +1464,8 @@ model UnitSpan {
   spanTypeId    BigInt       @map("span_type_id") // SPAN_TYPE
   startStopSeq  Int          @map("start_stop_seq")
   endStopSeq    Int          @map("end_stop_seq")
-  startTime     DateTime?    @db.Timestamptz(6) @map("start_time")
-  endTime       DateTime?    @db.Timestamptz(6) @map("end_time")
+  startTime     DateTime?    @map("start_time") @db.Timestamptz(6)
+  endTime       DateTime?    @map("end_time") @db.Timestamptz(6)
   spanType      LookupDtl    @relation("lk_UnitSpan_spanType", fields: [spanTypeId], references: [id])
   tripUnit      TripUnit     @relation("fk_85_unit_span_trip_unit_id", fields: [tripUnitId], references: [id])
   hold          Hold?        @relation("fk_86_unit_span_hold_id", fields: [holdId], references: [id])
@@ -1483,10 +1486,10 @@ model Hold {
   staffUserId BigInt?          @map("staff_user_id")
   branchId    BigInt?          @map("branch_id")
   agentId     BigInt?          @map("agent_id")
-  statusId    BigInt           @map("status_id")  // HOLD_STATUS
+  statusId    BigInt           @map("status_id") // HOLD_STATUS
   channelId   BigInt           @map("channel_id") // SALES_CHANNEL
-  expiresAt   DateTime?        @db.Timestamptz(6) @map("expires_at")
-  createdAt   DateTime         @default(now()) @db.Timestamptz(6) @map("created_at")
+  expiresAt   DateTime?        @map("expires_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   status      LookupDtl        @relation("lk_Hold_status", fields: [statusId], references: [id])
   channel     LookupDtl        @relation("lk_Hold_channel", fields: [channelId], references: [id])
   tenant      Tenant           @relation("fk_88_hold_tenant_id", fields: [tenantId], references: [id])
@@ -1513,7 +1516,7 @@ model HoldItem {
   tripUnitId  BigInt   @map("trip_unit_id")
   lockedPrice BigInt   @map("locked_price")
   currencyId  BigInt   @map("currency_id")
-  createdAt   DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   currency    Currency @relation("cur_HoldItem_currency", fields: [currencyId], references: [id])
   hold        Hold     @relation("fk_94_hold_item_hold_id", fields: [holdId], references: [id])
   tripUnit    TripUnit @relation("fk_95_hold_item_trip_unit_id", fields: [tripUnitId], references: [id])
@@ -1525,25 +1528,25 @@ model HoldItem {
 }
 
 model AllocationRule {
-  id               BigInt    @id @default(autoincrement())
-  tenantId         BigInt    @map("tenant_id")
-  branchId         BigInt?   @map("branch_id")
-  agentId          BigInt?   @map("agent_id")
-  scopeTypeId      BigInt    @map("scope_type_id")       // SCOPE_TYPE
-  scopeId          BigInt    @map("scope_id")
-  poolId           BigInt    @map("pool_id")             // ALLOCATION_POOL
-  allocationModeId BigInt    @map("allocation_mode_id")  // ALLOCATION_MODE
-  quotaUnitIds     BigInt[]  @default([]) @map("quota_unit_ids") // lookup_dtl ids of UNIT_TYPE
-  quotaCount       Int       @map("quota_count")
-  releaseAt        DateTime? @db.Timestamptz(6) @map("release_at")
-  releaseToPoolId  BigInt?   @map("release_to_pool_id")  // ALLOCATION_POOL
-  scopeType        LookupDtl @relation("lk_AllocationRule_scopeType", fields: [scopeTypeId], references: [id])
-  pool             LookupDtl @relation("lk_AllocationRule_pool", fields: [poolId], references: [id])
-  allocationMode   LookupDtl @relation("lk_AllocationRule_allocationMode", fields: [allocationModeId], references: [id])
+  id               BigInt     @id @default(autoincrement())
+  tenantId         BigInt     @map("tenant_id")
+  branchId         BigInt?    @map("branch_id")
+  agentId          BigInt?    @map("agent_id")
+  scopeTypeId      BigInt     @map("scope_type_id") // SCOPE_TYPE
+  scopeId          BigInt     @map("scope_id")
+  poolId           BigInt     @map("pool_id") // ALLOCATION_POOL
+  allocationModeId BigInt     @map("allocation_mode_id") // ALLOCATION_MODE
+  quotaUnitIds     BigInt[]   @default([]) @map("quota_unit_ids") // lookup_dtl ids of UNIT_TYPE
+  quotaCount       Int        @map("quota_count")
+  releaseAt        DateTime?  @map("release_at") @db.Timestamptz(6)
+  releaseToPoolId  BigInt?    @map("release_to_pool_id") // ALLOCATION_POOL
+  scopeType        LookupDtl  @relation("lk_AllocationRule_scopeType", fields: [scopeTypeId], references: [id])
+  pool             LookupDtl  @relation("lk_AllocationRule_pool", fields: [poolId], references: [id])
+  allocationMode   LookupDtl  @relation("lk_AllocationRule_allocationMode", fields: [allocationModeId], references: [id])
   releaseToPool    LookupDtl? @relation("lk_AllocationRule_releaseToPool", fields: [releaseToPoolId], references: [id])
-  tenant           Tenant    @relation("fk_96_allocation_rule_tenant_id", fields: [tenantId], references: [id])
-  branch           Branch?   @relation("fk_97_allocation_rule_branch_id", fields: [branchId], references: [id])
-  agent            Agent?    @relation("fk_98_allocation_rule_agent_id", fields: [agentId], references: [id])
+  tenant           Tenant     @relation("fk_96_allocation_rule_tenant_id", fields: [tenantId], references: [id])
+  branch           Branch?    @relation("fk_97_allocation_rule_branch_id", fields: [branchId], references: [id])
+  agent            Agent?     @relation("fk_98_allocation_rule_agent_id", fields: [agentId], references: [id])
 
   @@index([tenantId])
   @@index([branchId])
@@ -1559,9 +1562,9 @@ model AllocationEvent {
   tripUnitId BigInt     @map("trip_unit_id")
   actorId    BigInt?    @map("actor_id")
   fromPoolId BigInt     @map("from_pool_id") // ALLOCATION_POOL
-  toPoolId   BigInt     @map("to_pool_id")   // ALLOCATION_POOL
+  toPoolId   BigInt     @map("to_pool_id") // ALLOCATION_POOL
   reason     String?    @db.Text
-  createdAt  DateTime   @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   fromPool   LookupDtl  @relation("lk_AllocationEvent_fromPool", fields: [fromPoolId], references: [id])
   toPool     LookupDtl  @relation("lk_AllocationEvent_toPool", fields: [toPoolId], references: [id])
   tenant     Tenant     @relation("fk_99_allocation_event_tenant_id", fields: [tenantId], references: [id])
@@ -1582,9 +1585,9 @@ model TripChange {
   tripId       BigInt     @map("trip_id")
   actorId      BigInt?    @map("actor_id")
   changeTypeId BigInt     @map("change_type_id") // TRIP_CHANGE_TYPE
-  oldValue     String?    @db.Text @map("old_value")
-  newValue     String?    @db.Text @map("new_value")
-  createdAt    DateTime   @default(now()) @db.Timestamptz(6) @map("created_at")
+  oldValue     String?    @map("old_value") @db.Text
+  newValue     String?    @map("new_value") @db.Text
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   changeType   LookupDtl  @relation("lk_TripChange_changeType", fields: [changeTypeId], references: [id])
   tenant       Tenant     @relation("fk_103_trip_change_tenant_id", fields: [tenantId], references: [id])
   trip         Trip       @relation("fk_104_trip_change_trip_id", fields: [tripId], references: [id])
@@ -1608,16 +1611,16 @@ model Booking {
   branchId          BigInt?            @map("branch_id")
   agentId           BigInt?            @map("agent_id")
   soldBy            BigInt?            @map("sold_by")
-  bookingRef        String             @unique @db.VarChar(50) @map("booking_ref")
+  bookingRef        String             @unique @map("booking_ref") @db.VarChar(50)
   salesChannelId    BigInt             @map("sales_channel_id") // SALES_CHANNEL
-  statusId          BigInt             @map("status_id")        // BOOKING_STATUS
+  statusId          BigInt             @map("status_id") // BOOKING_STATUS
   totalAmount       BigInt             @map("total_amount")
   currencyId        BigInt             @map("currency_id")
-  exchangeRate      Decimal            @db.Decimal(12, 6) @map("exchange_rate")
+  exchangeRate      Decimal            @map("exchange_rate") @db.Decimal(12, 6)
   policyVersion     Int                @map("policy_version")
   ruleVersions      Json?              @map("rule_versions")
   notes             String?            @db.Text
-  createdAt         DateTime           @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   salesChannel      LookupDtl          @relation("lk_Booking_salesChannel", fields: [salesChannelId], references: [id])
   status            LookupDtl          @relation("lk_Booking_status", fields: [statusId], references: [id])
   currency          Currency           @relation("cur_Booking_currency", fields: [currencyId], references: [id])
@@ -1648,12 +1651,12 @@ model Traveler {
   id                BigInt             @id @default(autoincrement())
   tenantId          BigInt             @map("tenant_id")
   bookingId         BigInt             @map("booking_id")
-  typeId            BigInt             @map("type_id")        // TRAVELER_TYPE
+  typeId            BigInt             @map("type_id") // TRAVELER_TYPE
   name              String             @db.VarChar(100)
-  genderId          BigInt             @map("gender_id")      // GENDER
-  dateOfBirth       DateTime?          @db.Date @map("date_of_birth")
+  genderId          BigInt             @map("gender_id") // GENDER
+  dateOfBirth       DateTime?          @map("date_of_birth") @db.Date
   nationalityId     BigInt             @map("nationality_id") // COUNTRY
-  seatLabel         String             @db.VarChar(30) @map("seat_label")
+  seatLabel         String             @map("seat_label") @db.VarChar(30)
   type              LookupDtl          @relation("lk_Traveler_type", fields: [typeId], references: [id])
   gender            LookupDtl          @relation("lk_Traveler_gender", fields: [genderId], references: [id])
   nationality       LookupDtl          @relation("lk_Traveler_nationality", fields: [nationalityId], references: [id])
@@ -1672,9 +1675,9 @@ model TravelerDocument {
   tenantId        BigInt    @map("tenant_id")
   travelerId      BigInt    @map("traveler_id")
   docTypeId       BigInt    @map("doc_type_id") // DOCUMENT_TYPE
-  numberEncrypted String?   @db.Text @map("number_encrypted")
-  expiryDate      DateTime? @db.Date @map("expiry_date")
-  countryId       BigInt    @map("country_id")  // COUNTRY
+  numberEncrypted String?   @map("number_encrypted") @db.Text
+  expiryDate      DateTime? @map("expiry_date") @db.Date
+  countryId       BigInt    @map("country_id") // COUNTRY
   docType         LookupDtl @relation("lk_TravelerDocument_docType", fields: [docTypeId], references: [id])
   country         LookupDtl @relation("lk_TravelerDocument_country", fields: [countryId], references: [id])
   tenant          Tenant    @relation("fk_113_traveler_document_tenant_id", fields: [tenantId], references: [id])
@@ -1698,7 +1701,7 @@ model BookingItem {
   unitPrice           BigInt               @map("unit_price")
   quantity            Int
   totalAmount         BigInt               @map("total_amount")
-  statusId            BigInt               @map("status_id")    // BOOKING_ITEM_STATUS
+  statusId            BigInt               @map("status_id") // BOOKING_ITEM_STATUS
   itemType            LookupDtl            @relation("lk_BookingItem_itemType", fields: [itemTypeId], references: [id])
   status              LookupDtl            @relation("lk_BookingItem_status", fields: [statusId], references: [id])
   tenant              Tenant               @relation("fk_115_booking_item_tenant_id", fields: [tenantId], references: [id])
@@ -1751,11 +1754,11 @@ model Ticket {
   id            BigInt      @id @default(autoincrement())
   tenantId      BigInt      @map("tenant_id")
   bookingItemId BigInt      @map("booking_item_id")
-  ticketNo      String      @unique @db.VarChar(50) @map("ticket_no")
-  qrCodePayload String?     @db.Text @map("qr_code_payload")
-  qrSignature   String?     @db.Text @map("qr_signature")
+  ticketNo      String      @unique @map("ticket_no") @db.VarChar(50)
+  qrCodePayload String?     @map("qr_code_payload") @db.Text
+  qrSignature   String?     @map("qr_signature") @db.Text
   statusId      BigInt      @map("status_id") // TICKET_STATUS
-  issuedAt      DateTime?   @db.Timestamptz(6) @map("issued_at")
+  issuedAt      DateTime?   @map("issued_at") @db.Timestamptz(6)
   status        LookupDtl   @relation("lk_Ticket_status", fields: [statusId], references: [id])
   tenant        Tenant      @relation("fk_125_ticket_tenant_id", fields: [tenantId], references: [id])
   bookingItem   BookingItem @relation("fk_126_ticket_booking_item_id", fields: [bookingItemId], references: [id])
@@ -1770,13 +1773,13 @@ model Payment {
   id                BigInt    @id @default(autoincrement())
   tenantId          BigInt    @map("tenant_id")
   bookingId         BigInt    @map("booking_id")
-  paymentMethodId   BigInt    @map("payment_method_id")   // PAYMENT_METHOD
+  paymentMethodId   BigInt    @map("payment_method_id") // PAYMENT_METHOD
   gatewayProviderId BigInt    @map("gateway_provider_id") // PAYMENT_GATEWAY
-  gatewayTxnId      String    @db.VarChar(100) @map("gateway_txn_id")
+  gatewayTxnId      String    @map("gateway_txn_id") @db.VarChar(100)
   amount            BigInt
   currencyId        BigInt    @map("currency_id")
-  statusId          BigInt    @map("status_id")           // PAYMENT_STATUS
-  idempotencyKey    String    @db.VarChar(100) @map("idempotency_key")
+  statusId          BigInt    @map("status_id") // PAYMENT_STATUS
+  idempotencyKey    String    @map("idempotency_key") @db.VarChar(100)
   paymentMethod     LookupDtl @relation("lk_Payment_paymentMethod", fields: [paymentMethodId], references: [id])
   gatewayProvider   LookupDtl @relation("lk_Payment_gatewayProvider", fields: [gatewayProviderId], references: [id])
   status            LookupDtl @relation("lk_Payment_status", fields: [statusId], references: [id])
@@ -1821,11 +1824,11 @@ model Promo {
   tenantId         BigInt            @map("tenant_id")
   code             String            @db.VarChar(50)
   discountTypeId   BigInt            @map("discount_type_id") // DISCOUNT_TYPE
-  discountValue    Decimal           @db.Decimal(10, 2) @map("discount_value")
+  discountValue    Decimal           @map("discount_value") @db.Decimal(10, 2)
   minCartAmount    BigInt            @map("min_cart_amount")
   maxDiscount      BigInt            @map("max_discount")
-  startAt          DateTime?         @db.Timestamptz(6) @map("start_at")
-  endAt            DateTime?         @db.Timestamptz(6) @map("end_at")
+  startAt          DateTime?         @map("start_at") @db.Timestamptz(6)
+  endAt            DateTime?         @map("end_at") @db.Timestamptz(6)
   discountType     LookupDtl         @relation("lk_Promo_discountType", fields: [discountTypeId], references: [id])
   tenant           Tenant            @relation("fk_133_promo_tenant_id", fields: [tenantId], references: [id])
   promoRedemptions PromoRedemption[] @relation("fk_135_promo_redemption_promo_id")
@@ -1881,13 +1884,13 @@ model LoyaltyAccount {
 model LedgerEntry {
   id           BigInt    @id @default(autoincrement())
   tenantId     BigInt    @map("tenant_id")
-  accountId    BigInt    @map("account_id")  // LEDGER_ACCOUNT
+  accountId    BigInt    @map("account_id") // LEDGER_ACCOUNT
   debitAmount  BigInt    @map("debit_amount")
   creditAmount BigInt    @map("credit_amount")
   currencyId   BigInt    @map("currency_id")
   refTypeId    BigInt    @map("ref_type_id") // LEDGER_REF_TYPE
   refId        BigInt    @map("ref_id")
-  postedAt     DateTime  @default(now()) @db.Timestamptz(6) @map("posted_at")
+  postedAt     DateTime  @default(now()) @map("posted_at") @db.Timestamptz(6)
   account      LookupDtl @relation("lk_LedgerEntry_account", fields: [accountId], references: [id])
   refType      LookupDtl @relation("lk_LedgerEntry_refType", fields: [refTypeId], references: [id])
   currency     Currency  @relation("cur_LedgerEntry_currency", fields: [currencyId], references: [id])
@@ -1903,8 +1906,8 @@ model LedgerEntry {
 model Settlement {
   id               BigInt    @id @default(autoincrement())
   tenantId         BigInt    @map("tenant_id")
-  cycleStart       DateTime? @db.Date @map("cycle_start")
-  cycleEnd         DateTime? @db.Date @map("cycle_end")
+  cycleStart       DateTime? @map("cycle_start") @db.Date
+  cycleEnd         DateTime? @map("cycle_end") @db.Date
   grossSales       BigInt    @map("gross_sales")
   commissionFee    BigInt    @map("commission_fee")
   refundDeductions BigInt    @map("refund_deductions")
@@ -1925,8 +1928,8 @@ model NotificationLog {
   channelId  BigInt    @map("channel_id") // NOTIFICATION_CHANNEL
   recipient  String    @db.VarChar(100)
   subject    String    @db.VarChar(255)
-  statusId   BigInt    @map("status_id")  // NOTIFICATION_STATUS
-  sentAt     DateTime? @db.Timestamptz(6) @map("sent_at")
+  statusId   BigInt    @map("status_id") // NOTIFICATION_STATUS
+  sentAt     DateTime? @map("sent_at") @db.Timestamptz(6)
   metadata   Json?
   channel    LookupDtl @relation("lk_NotificationLog_channel", fields: [channelId], references: [id])
   status     LookupDtl @relation("lk_NotificationLog_status", fields: [statusId], references: [id])
@@ -1948,13 +1951,13 @@ model SupplierConnection {
   id                  BigInt               @id @default(autoincrement())
   tenantId            BigInt               @map("tenant_id")
   productTypeId       BigInt               @map("product_type_id")
-  supplierName        String               @db.VarChar(100) @map("supplier_name")
+  supplierName        String               @map("supplier_name") @db.VarChar(100)
   supplyModeId        BigInt               @map("supply_mode_id") // SUPPLY_MODE
-  apiEndpoint         String?              @db.Text @map("api_endpoint")
-  authTypeId          BigInt               @map("auth_type_id")   // SUPPLIER_AUTH_TYPE
-  statusId            BigInt               @map("status_id")      // CONNECTION_STATUS
+  apiEndpoint         String?              @map("api_endpoint") @db.Text
+  authTypeId          BigInt               @map("auth_type_id") // SUPPLIER_AUTH_TYPE
+  statusId            BigInt               @map("status_id") // CONNECTION_STATUS
   config              Json?
-  createdAt           DateTime             @default(now()) @db.Timestamptz(6) @map("created_at")
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   version             Int                  @default(1)
   supplyMode          LookupDtl            @relation("lk_SupplierConnection_supplyMode", fields: [supplyModeId], references: [id])
   authType            LookupDtl            @relation("lk_SupplierConnection_authType", fields: [authTypeId], references: [id])
@@ -1977,7 +1980,7 @@ model ExternalMapping {
   connectionId BigInt             @map("connection_id")
   entityTypeId BigInt             @map("entity_type_id") // ENTITY_TYPE
   internalId   BigInt             @map("internal_id")
-  externalCode String             @db.VarChar(100) @map("external_code")
+  externalCode String             @map("external_code") @db.VarChar(100)
   metadata     Json?
   entityType   LookupDtl          @relation("lk_ExternalMapping_entityType", fields: [entityTypeId], references: [id])
   tenant       Tenant             @relation("fk_148_external_mapping_tenant_id", fields: [tenantId], references: [id])
@@ -1993,7 +1996,7 @@ model SupplierBookingRef {
   tenantId      BigInt             @map("tenant_id")
   bookingItemId BigInt             @map("booking_item_id")
   connectionId  BigInt             @map("connection_id")
-  supplierPnr   String             @db.VarChar(100) @map("supplier_pnr")
+  supplierPnr   String             @map("supplier_pnr") @db.VarChar(100)
   bookingItem   BookingItem        @relation("fk_150_supplier_booking_ref_booking_item_id", fields: [bookingItemId], references: [id])
   connection    SupplierConnection @relation("fk_151_supplier_booking_ref_connection_id", fields: [connectionId], references: [id])
 
@@ -2008,7 +2011,7 @@ model IntegrationLog {
   connectionId    BigInt             @map("connection_id")
   directionId     BigInt             @map("direction_id") // INTEGRATION_DIRECTION
   endpoint        String?            @db.Text
-  statusCode      Int                @map("status_code")  // HTTP status code (numeric, not a lookup)
+  statusCode      Int                @map("status_code") // HTTP status code (numeric, not a lookup)
   latencyMs       Int                @map("latency_ms")
   requestPayload  Json?              @map("request_payload")
   responsePayload Json?              @map("response_payload")
@@ -2031,13 +2034,13 @@ model CrewMember {
   tenantId         BigInt           @map("tenant_id")
   staffUserId      BigInt?          @unique @map("staff_user_id")
   branchId         BigInt?          @map("branch_id")
-  firstName        String           @db.VarChar(50) @map("first_name")
-  lastName         String           @db.VarChar(50) @map("last_name")
+  firstName        String           @map("first_name") @db.VarChar(50)
+  lastName         String           @map("last_name") @db.VarChar(50)
   phone            String?          @db.VarChar(30)
-  emergencyContact String           @db.VarChar(50) @map("emergency_contact")
+  emergencyContact String           @map("emergency_contact") @db.VarChar(50)
   employmentTypeId BigInt           @map("employment_type_id") // EMPLOYMENT_TYPE
-  statusId         BigInt           @map("status_id")          // CREW_STATUS
-  hireDate         DateTime?        @db.Date @map("hire_date")
+  statusId         BigInt           @map("status_id") // CREW_STATUS
+  hireDate         DateTime?        @map("hire_date") @db.Date
   address          String?          @db.Text
   attributes       Json?
   employmentType   LookupDtl        @relation("lk_CrewMember_employmentType", fields: [employmentTypeId], references: [id])
@@ -2075,10 +2078,10 @@ model CrewDocument {
   tenantId             BigInt     @map("tenant_id")
   crewMemberId         BigInt     @map("crew_member_id")
   docTypeId            BigInt     @map("doc_type_id") // CREW_DOC_TYPE
-  numberEncrypted      String?    @db.Text @map("number_encrypted")
-  issueDate            DateTime?  @db.Date @map("issue_date")
-  expiryDate           DateTime?  @db.Date @map("expiry_date")
-  issuingAuthority     String     @db.VarChar(100) @map("issuing_authority")
+  numberEncrypted      String?    @map("number_encrypted") @db.Text
+  issueDate            DateTime?  @map("issue_date") @db.Date
+  expiryDate           DateTime?  @map("expiry_date") @db.Date
+  issuingAuthority     String     @map("issuing_authority") @db.VarChar(100)
   isVerified           Boolean    @map("is_verified")
   verificationMetadata Json?      @map("verification_metadata")
   docType              LookupDtl  @relation("lk_CrewDocument_docType", fields: [docTypeId], references: [id])
@@ -2096,9 +2099,9 @@ model CrewLeave {
   tenantId     BigInt     @map("tenant_id")
   crewMemberId BigInt     @map("crew_member_id")
   leaveTypeId  BigInt     @map("leave_type_id") // LEAVE_TYPE
-  startDate    DateTime?  @db.Date @map("start_date")
-  endDate      DateTime?  @db.Date @map("end_date")
-  statusId     BigInt     @map("status_id")     // LEAVE_STATUS
+  startDate    DateTime?  @map("start_date") @db.Date
+  endDate      DateTime?  @map("end_date") @db.Date
+  statusId     BigInt     @map("status_id") // LEAVE_STATUS
   leaveType    LookupDtl  @relation("lk_CrewLeave_leaveType", fields: [leaveTypeId], references: [id])
   status       LookupDtl  @relation("lk_CrewLeave_status", fields: [statusId], references: [id])
   tenant       Tenant     @relation("fk_160_crew_leave_tenant_id", fields: [tenantId], references: [id])
@@ -2139,8 +2142,8 @@ model ResourceCrew {
   resourceId   BigInt     @map("resource_id")
   crewMemberId BigInt     @map("crew_member_id")
   crewRoleId   BigInt     @map("crew_role_id") // CREW_ROLE
-  validFrom    DateTime?  @db.Date @map("valid_from")
-  validTo      DateTime?  @db.Date @map("valid_to")
+  validFrom    DateTime?  @map("valid_from") @db.Date
+  validTo      DateTime?  @map("valid_to") @db.Date
   crewRole     LookupDtl  @relation("lk_ResourceCrew_crewRole", fields: [crewRoleId], references: [id])
   tenant       Tenant     @relation("fk_166_resource_crew_tenant_id", fields: [tenantId], references: [id])
   resource     Resource   @relation("fk_167_resource_crew_resource_id", fields: [resourceId], references: [id])
@@ -2160,11 +2163,11 @@ model TripCrew {
   crewMemberId          BigInt     @map("crew_member_id")
   assignedBy            BigInt?    @map("assigned_by")
   replacedById          BigInt?    @map("replaced_by_id")
-  crewRoleId            BigInt     @map("crew_role_id")   // CREW_ROLE
+  crewRoleId            BigInt     @map("crew_role_id") // CREW_ROLE
   dutyStatusId          BigInt     @map("duty_status_id") // DUTY_STATUS
-  assignedAt            DateTime?  @db.Timestamptz(6) @map("assigned_at")
-  checkedInAt           DateTime?  @db.Timestamptz(6) @map("checked_in_at")
-  confirmedAt           DateTime?  @db.Timestamptz(6) @map("confirmed_at")
+  assignedAt            DateTime?  @map("assigned_at") @db.Timestamptz(6)
+  checkedInAt           DateTime?  @map("checked_in_at") @db.Timestamptz(6)
+  confirmedAt           DateTime?  @map("confirmed_at") @db.Timestamptz(6)
   notes                 String?    @db.Text
   crewRole              LookupDtl  @relation("lk_TripCrew_crewRole", fields: [crewRoleId], references: [id])
   dutyStatus            LookupDtl  @relation("lk_TripCrew_dutyStatus", fields: [dutyStatusId], references: [id])

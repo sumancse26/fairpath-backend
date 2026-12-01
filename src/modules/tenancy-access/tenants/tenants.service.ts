@@ -243,12 +243,14 @@ export class TenantsService {
       );
     }
 
+    const city = await this.findCityOrFail(payload.city_id);
+
     const branch = await this.db.branch.create({
       data: {
         tenantId,
         code: await this.generateUniqueBranchCode(name),
         name,
-        city: payload.city.trim(),
+        cityId: city.id,
         address: payload.address?.trim() || null,
         phone: payload.phone?.trim() || null,
       },
@@ -259,7 +261,8 @@ export class TenantsService {
       tenant_id: branch.tenantId.toString(),
       code: branch.code,
       name: branch.name,
-      city: branch.city,
+      city_id: Number(city.id),
+      city_name: city.name,
       address: branch.address,
       phone: branch.phone,
     };
@@ -274,9 +277,10 @@ export class TenantsService {
 
     const where: {
       tenantId?: bigint;
+      cityId?: bigint;
       OR?: Array<
         | { name: { contains: string; mode: 'insensitive' } }
-        | { city: { contains: string; mode: 'insensitive' } }
+        | { city: { name: { contains: string; mode: 'insensitive' } } }
         | { code: { contains: string; mode: 'insensitive' } }
       >;
     } = {};
@@ -290,24 +294,46 @@ export class TenantsService {
       );
     }
 
+    if (query.city_id) {
+      where.cityId = BigInt(query.city_id);
+    }
+
     if (query.search) {
       const term = query.search.trim();
       where.OR = [
         { name: { contains: term, mode: 'insensitive' } },
-        { city: { contains: term, mode: 'insensitive' } },
+        { city: { name: { contains: term, mode: 'insensitive' } } },
         { code: { contains: term, mode: 'insensitive' } },
       ];
     }
 
-    const orderBy = this.buildOrderBy(
-      query.sort,
-      { name: 'name', city: 'city', code: 'code', id: 'id' },
-      { id: 'desc' },
-    );
+    const [sortField = '', sortDir] = (query.sort ?? '').split(':');
+    // Sorting by city orders by the city's name, not its id.
+    const orderBy = ['city', 'city_name', 'cityname'].includes(
+      sortField.trim().toLowerCase(),
+    )
+      ? {
+          city: {
+            name: (sortDir?.toLowerCase() === 'asc'
+              ? 'asc'
+              : 'desc') as SortDirection,
+          },
+        }
+      : this.buildOrderBy(
+          query.sort,
+          { name: 'name', code: 'code', id: 'id' },
+          { id: 'desc' },
+        );
 
     const [total, branches] = await Promise.all([
       this.db.branch.count({ where }),
-      this.db.branch.findMany({ where, skip, take: limit, orderBy }),
+      this.db.branch.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy,
+        include: { city: { select: { name: true } } },
+      }),
     ]);
 
     return {
@@ -316,7 +342,8 @@ export class TenantsService {
         tenant_id: Number(b.tenantId),
         code: b.code,
         name: b.name,
-        city: b.city,
+        city_id: b.cityId === null ? null : Number(b.cityId),
+        city_name: b.city?.name ?? null,
         address: b.address,
         phone: b.phone,
       })),
@@ -591,6 +618,18 @@ export class TenantsService {
       throw new NotFoundException(`Plan ${planId} not found`);
     }
     return plan;
+  }
+
+  /** Resolves a branch city: must be a location of type CITY. */
+  private async findCityOrFail(cityId: number) {
+    const city = await this.db.location.findFirst({
+      where: { id: BigInt(cityId), locationType: { code: 'CITY' } },
+      select: { id: true, name: true },
+    });
+    if (!city) {
+      throw new BadRequestException(`City ${cityId} not found`);
+    }
+    return city;
   }
 
   private async findLookupId(

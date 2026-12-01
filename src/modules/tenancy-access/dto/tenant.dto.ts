@@ -35,11 +35,10 @@ export const createBranchSchema = z.object({
     .trim()
     .min(1, 'Branch name is required')
     .max(100, 'Branch name must be at most 100 characters'),
-  city: z
-    .string()
-    .trim()
-    .min(1, 'Branch city is required')
-    .max(100, 'Branch city must be at most 100 characters'),
+  city_id: z.coerce
+    .number({ error: 'Branch city is required' })
+    .int()
+    .positive('Branch city is required'),
   address: z.string().trim().nullable().optional(),
   phone: z
     .string()
@@ -56,6 +55,7 @@ export const branchListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   sort: z.string().optional().default('id:desc'),
   search: z.string().trim().optional(),
+  city_id: z.coerce.number().int().positive().optional(),
 });
 
 export type BranchListQueryType = z.infer<typeof branchListQuerySchema>;

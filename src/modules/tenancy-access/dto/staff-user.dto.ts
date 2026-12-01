@@ -10,7 +10,7 @@ export const createStaffUserSchema = z.object({
     .max(72, 'Password must be at most 72 characters')
     .regex(/[a-z]/, 'Password needs a lowercase letter')
     .regex(/[A-Z]/, 'Password needs an uppercase letter')
-    .regex(/d/, 'Password needs a digit'),
+    .regex(/\d/, 'Password needs a digit'),
   phone: z.string().min(11, 'Phone is required'),
   full_name: z.string().min(3, 'Name is required'),
   tenant_id: z.number().min(1, 'Tenant is required'),
