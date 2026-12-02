@@ -9,6 +9,8 @@ import {
   type Duration,
 } from '@nestjs/authentication';
 import { createObserveModule } from '@nestjs/observe';
+import { MailModule } from '@nestjs/mail';
+import { buildMailOptions } from './config/mail.config.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { HealthController } from './health/health.controller.js';
@@ -23,6 +25,7 @@ import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-use
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
 import { LocationsModule } from './modules/catalog/locations/locations.module.js';
 import { LookupsModule } from './modules/lookups/lookups.module.js';
+import { CustomersIntegrationModule } from './modules/customers-integration/customers-integration.module.js';
 
 const MIN_JWT_SECRET_LENGTH = 32;
 
@@ -71,6 +74,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         };
       },
     }),
+    // Global: `Mailer` can be injected anywhere. Transport comes from SMTP_URL.
+    MailModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => buildMailOptions(config),
+    }),
     // Global per-IP limit; sensitive routes (login) tighten it with @Throttle.
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
@@ -90,6 +98,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ApprovalRequestsModule,
     LocationsModule,
     LookupsModule,
+    CustomersIntegrationModule,
   ],
   controllers: [AppController, HealthController],
   providers: [

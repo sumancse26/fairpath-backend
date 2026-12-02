@@ -60,3 +60,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 /generated/prisma
 /src/generated/prisma
+
+# local dev mail (FileMailTransport)
+/var/

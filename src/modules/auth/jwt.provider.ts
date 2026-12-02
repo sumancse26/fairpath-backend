@@ -18,7 +18,8 @@ export class JwtAuthProvider extends JwtBearerProvider<AuthUser> {
   }
 
   protected async validate(claims: JwtClaims): Promise<AuthUser | null> {
-    if (!claims.sub) {
+    // Customer tokens never authenticate staff, even if keys were misconfigured.
+    if (!claims.sub || claims.typ === 'customer') {
       return null;
     }
     return this.authService.validateUserById(claims.sub);
