@@ -10,7 +10,8 @@ import { JwtAuthProvider } from '../../auth/jwt.provider.js';
 import { AuthService } from '../../auth/auth.service.js';
 import { DatabaseService } from '../../../database/database.service.js';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
-import { CustomerAuth } from './customer-auth.decorator.js';
+import { CustomerAuth, StaffAuth, StaffOrCustomerAuth } from './customer-auth.decorator.js';
+import { StaffOrCustomerProvider } from './staff-or-customer.provider.js';
 import { CustomerJwtProvider } from './customer-jwt.provider.js';
 import { CustomerTokenService } from './customer-token.service.js';
 
@@ -28,6 +29,18 @@ class CustomerController {
   @Get()
   get(@CurrentUser() user: { profileId: bigint }) {
     return { profile: user.profileId.toString() };
+  }
+
+  @Get('staff')
+  @StaffAuth()
+  staffOnly(@CurrentUser() user: { id: string }) {
+    return { staff: user.id };
+  }
+
+  @Get('shared')
+  @StaffOrCustomerAuth()
+  shared(@CurrentUser() user: { id?: string; profileId?: bigint }) {
+    return { who: user.profileId ? `customer:${user.profileId}` : `staff:${user.id}` };
   }
 }
 
@@ -56,6 +69,7 @@ describe('customer vs staff authentication', () => {
       providers: [
         JwtAuthProvider,
         CustomerJwtProvider,
+        StaffOrCustomerProvider,
         CustomerTokenService,
         { provide: APP_GUARD, useClass: JwtAuthGuard },
         { provide: ConfigService, useValue: config },
@@ -129,6 +143,22 @@ describe('customer vs staff authentication', () => {
       })
     ).accessToken;
     expect((await get('/staff-only', forged)).status).toBe(401);
+  });
+
+  it('lets both staff and customer tokens into a shared route', async () => {
+    const c = await get('/customer-only/shared', customerToken);
+    expect(c.status).toBe(200);
+    expect(c.body).toEqual({ who: 'customer:9876' });
+    const st = await get('/customer-only/shared', staffToken);
+    expect(st.status).toBe(200);
+    expect(st.body).toEqual({ who: 'staff:5' });
+    expect((await get('/customer-only/shared', 'garbage')).status).toBe(401);
+    expect((await get('/customer-only/shared')).status).toBe(401);
+  });
+
+  it('keeps a staff-only method on a customer controller closed to customer tokens', async () => {
+    expect((await get('/customer-only/staff', staffToken)).status).toBe(200);
+    expect((await get('/customer-only/staff', customerToken)).status).toBe(401);
   });
 
   it('refuses requests without a token', async () => {

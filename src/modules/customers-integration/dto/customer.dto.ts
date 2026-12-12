@@ -53,3 +53,25 @@ export const pageQuerySchema = z.object({
 });
 
 export type PageQuery = z.infer<typeof pageQuerySchema>;
+
+/** Staff naming a customer profile on `/customers/me`; customers ignore it. */
+export const staffProfileQuerySchema = z.object({
+  profile_id: z
+    .string()
+    .regex(/^[1-9]\d{0,18}$/, 'profile_id must be a positive integer')
+    .optional(),
+});
+
+export type StaffProfileQuery = z.infer<typeof staffProfileQuerySchema>;
+
+/** Staff view: the same paging, optionally narrowed to one customer profile. */
+export const staffSavedTravelersQuerySchema = pageQuerySchema.extend({
+  profile_id: z
+    .string()
+    .regex(/^[1-9]\d{0,18}$/, 'profile_id must be a positive integer')
+    .optional(),
+});
+
+export type StaffSavedTravelersQuery = z.infer<
+  typeof staffSavedTravelersQuerySchema
+>;

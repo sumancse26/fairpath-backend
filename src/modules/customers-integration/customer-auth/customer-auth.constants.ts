@@ -9,3 +9,7 @@ export interface CustomerPrincipal {
   profileId: bigint;
   tenantId: bigint;
 }
+
+export function isCustomerPrincipal(user: unknown): user is CustomerPrincipal {
+  return typeof user === 'object' && user !== null && 'profileId' in user;
+}

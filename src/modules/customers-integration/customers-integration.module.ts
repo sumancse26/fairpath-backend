@@ -7,6 +7,7 @@ import { TenantAccessService } from './common/tenant-access.service.js';
 import { CustomerAuthController } from './customer-auth/customer-auth.controller.js';
 import { CustomerAuthService } from './customer-auth/customer-auth.service.js';
 import { CustomerJwtProvider } from './customer-auth/customer-jwt.provider.js';
+import { StaffOrCustomerProvider } from './customer-auth/staff-or-customer.provider.js';
 import { CustomerTokenService } from './customer-auth/customer-token.service.js';
 import { TenantResolver } from './customer-auth/tenant-resolver.service.js';
 import { CustomersController } from './customers/customers.controller.js';
@@ -28,6 +29,7 @@ import { WebhooksService } from './webhooks/webhooks.service.js';
     CustomerAuthService,
     CustomerTokenService,
     CustomerJwtProvider,
+    StaffOrCustomerProvider,
     TenantResolver,
     CustomersService,
     ApiKeysService,
