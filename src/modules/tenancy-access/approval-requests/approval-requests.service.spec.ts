@@ -45,6 +45,9 @@ describe('ApprovalRequestsService', () => {
     APPROVED: 2n,
     REJECTED: 3n,
     REFUND_OVER_LIMIT: 10n,
+    LAYOUT_PUBLISH: 11n,
+    DRAFT: 30n,
+    PUBLISHED: 31n,
     STAFF: 20n,
     CREATE: 21n,
     APPROVE: 22n,
@@ -77,6 +80,7 @@ describe('ApprovalRequestsService', () => {
         findUniqueOrThrow: vi.fn(),
       },
       auditLog: { create: vi.fn() },
+      layoutTemplate: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
 
     mockDb = {
@@ -262,7 +266,10 @@ describe('ApprovalRequestsService', () => {
     });
 
     describe('names and can_decide', () => {
-      const listed = async (user: AuthUser, over: Record<string, unknown> = {}) => {
+      const listed = async (
+        user: AuthUser,
+        over: Record<string, unknown> = {},
+      ) => {
         mockDb.approvalRequest.count.mockResolvedValue(1);
         mockDb.approvalRequest.findMany.mockResolvedValue([
           row({ maker: { fullName: 'Maker' }, checker: null, ...over }),
@@ -271,7 +278,11 @@ describe('ApprovalRequestsService', () => {
       };
 
       // A checker role (5), not an admin: the maker (10) and another checker (20).
-      const maker: AuthUser = { ...baseUser, roleId: '5', roleName: 'Finance Manager' };
+      const maker: AuthUser = {
+        ...baseUser,
+        roleId: '5',
+        roleName: 'Finance Manager',
+      };
       const checker: AuthUser = { ...maker, id: '20' };
 
       it('joins the maker and checker names', async () => {
@@ -306,7 +317,8 @@ describe('ApprovalRequestsService', () => {
 
       it('is false once decided', async () => {
         expect(
-          (await listed(checker, { statusId: LOOKUP_IDS.APPROVED }))?.can_decide,
+          (await listed(checker, { statusId: LOOKUP_IDS.APPROVED }))
+            ?.can_decide,
         ).toBe(false);
       });
     });
@@ -473,6 +485,45 @@ describe('ApprovalRequestsService', () => {
           checkerUser,
         ),
       ).rejects.toThrow(ConflictException);
+    });
+
+    describe('LAYOUT_PUBLISH', () => {
+      const layoutRequest = () =>
+        row({
+          actionTypeId: LOOKUP_IDS.LAYOUT_PUBLISH,
+          payload: { layout_id: 9 },
+        });
+      const decideAs = (decision: 'APPROVED' | 'REJECTED') =>
+        service.decide(
+          '5',
+          decision,
+          undefined,
+          undefined,
+          undefined,
+          checkerUser,
+        );
+
+      beforeEach(() => {
+        mockDb.approvalRequest.findUnique.mockResolvedValue(layoutRequest());
+      });
+
+      it('publishes the DRAFT layout when approved', async () => {
+        await decideAs('APPROVED');
+        expect(mockDb.tx.layoutTemplate.updateMany).toHaveBeenCalledWith({
+          where: { id: 9n, tenantId: 1n, statusId: LOOKUP_IDS.DRAFT },
+          data: { statusId: LOOKUP_IDS.PUBLISHED },
+        });
+      });
+
+      it('leaves the layout alone when rejected', async () => {
+        await decideAs('REJECTED');
+        expect(mockDb.tx.layoutTemplate.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('conflicts when the layout is no longer a DRAFT', async () => {
+        mockDb.tx.layoutTemplate.updateMany.mockResolvedValue({ count: 0 });
+        await expect(decideAs('APPROVED')).rejects.toThrow(ConflictException);
+      });
     });
 
     it('conflicts when another checker decided concurrently', async () => {

@@ -35,7 +35,11 @@ async function bootstrap() {
   app.use(helmet());
 
   // Credentialed CORS must never reflect arbitrary origins.
-  const allowedOrigins = (config.get<string>('FRONTEND_URL') ?? '')
+  // Outside production, a missing FRONTEND_URL falls back to the local frontend.
+  const frontendUrl =
+    config.get<string>('FRONTEND_URL') ||
+    (isProduction ? '' : 'http://localhost:3000');
+  const allowedOrigins = frontendUrl
     .split(',')
     .map((url) => url.trim())
     .filter(Boolean);
@@ -59,7 +63,7 @@ async function bootstrap() {
   // Lets in-flight requests finish and closes the DB pool on SIGTERM/SIGINT.
   app.enableShutdownHooks();
 
-  const port = Number(config.get<string>('PORT')) || 3000;
+  const port = Number(config.get<string>('PORT')) || 5000;
   await app.listen(port);
   new Logger('Bootstrap').log(`Listening on port ${port}`);
 }

@@ -288,6 +288,10 @@ export class ApprovalRequestsService {
         throw new ConflictException('Approval request is no longer pending');
       }
 
+      if (decision === 'APPROVED') {
+        await this.applyApproved(tx, existing);
+      }
+
       await this.writeAudit(tx, {
         tenantId: existing.tenantId,
         actorId: checkerId,
@@ -303,6 +307,44 @@ export class ApprovalRequestsService {
     });
 
     return this.toResponse(updated);
+  }
+
+  /**
+   * Carries out what an approved request asked for, inside the decision's
+   * transaction so the two cannot diverge. Only LAYOUT_PUBLISH has an effect
+   * so far: it turns the DRAFT layout template PUBLISHED.
+   */
+  private async applyApproved(
+    tx: Prisma.TransactionClient,
+    request: ApprovalRequest,
+  ): Promise<void> {
+    if ((await this.lookupCode(request.actionTypeId)) !== 'LAYOUT_PUBLISH') {
+      return;
+    }
+    const layoutId = (request.payload as { layout_id?: unknown } | null)
+      ?.layout_id;
+    if (typeof layoutId !== 'number' || !Number.isSafeInteger(layoutId)) {
+      throw new ConflictException(
+        'Approval request has no layout_id to publish',
+      );
+    }
+    const [draftId, publishedId] = await Promise.all([
+      this.lookupId('LAYOUT_STATUS', 'DRAFT'),
+      this.lookupId('LAYOUT_STATUS', 'PUBLISHED'),
+    ]);
+    const { count } = await tx.layoutTemplate.updateMany({
+      where: {
+        id: BigInt(layoutId),
+        tenantId: request.tenantId,
+        statusId: draftId,
+      },
+      data: { statusId: publishedId },
+    });
+    if (count === 0) {
+      throw new ConflictException(
+        'Layout template is no longer a DRAFT of this tenant',
+      );
+    }
   }
 
   /**
