@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -150,10 +151,22 @@ export class LayoutTemplatesService {
 
     await this.catalog.assertProductType(productTypeId, tenantId);
     await this.catalog.assertOffering(offeringId, tenantId, productTypeId);
-    const { totalCapacity } = analyzeLayout(dto.cells);
+    const cellValues = await this.resolveCellValues(dto.cells, productTypeId);
+    const { totalCapacity } = analyzeLayout(
+      dto.cells.map((c) => ({
+        row_index: c.row_index,
+        col_index: c.col_index,
+        cell_type_code: cellValues.get(BigInt(c.cell_type_id))!.code,
+        label: c.label,
+        capacity: c.capacity,
+      })),
+    );
 
-    const ids = await this.resolveCellLookups(dto.cells);
-    const draftId = await this.lookups.idOf('LAYOUT_STATUS', 'DRAFT', 'status');
+    const [draftId, standardTierId, wholeOnlyId] = await Promise.all([
+      this.lookups.idOf('LAYOUT_STATUS', 'DRAFT', 'status'),
+      this.lookups.idOf('PRICE_TIER', 'STANDARD', 'price_tier'),
+      this.lookups.idOf('SELL_MODE', 'WHOLE_ONLY', 'sell_mode'),
+    ]);
 
     const created = await this.db.$transaction(
       async (tx) => {
@@ -169,38 +182,31 @@ export class LayoutTemplatesService {
           select: SELECT,
         });
 
-        // Parents come before children (see analyzeLayout), so each parent's
-        // new id is known by the time a child is written.
-        const idByRef = new Map<string, bigint>();
+        // The grid is flat: every cell is part 1, level 1, with no parent and
+        // default price tier and sell mode.
         const cellRows: CellRow[] = [];
         for (const cell of dto.cells) {
           const row = await tx.layoutCell.create({
             data: {
               layoutId: template.id,
-              parentCellId: cell.parent_ref
-                ? idByRef.get(cell.parent_ref)!
-                : null,
-              partNo: cell.part_no,
+              parentCellId: null,
+              partNo: 1,
               rowIndex: cell.row_index,
               colIndex: cell.col_index,
-              cellTypeId: ids.cellType.get(cell.cell_type_code)!,
-              unitTypeId: ids.unitType.get(cell.unit_type_code)!,
+              cellTypeId: BigInt(cell.cell_type_id),
+              unitTypeId: BigInt(cell.unit_type_id),
               label: cell.label,
-              positionId: ids.position.get(cell.position_code)!,
-              level: cell.level,
-              groupId: cell.group_id,
-              priceTierId: ids.priceTier.get(cell.price_tier)!,
-              flagIds: [...new Set(cell.flags)].map((f) => ids.flag.get(f)!),
-              sellModeId: ids.sellMode.get(cell.sell_mode)!,
+              positionId: BigInt(cell.position_id),
+              level: 1,
+              groupId: '',
+              priceTierId: standardTierId,
+              flagIds: [],
+              sellModeId: wholeOnlyId,
               capacity: cell.capacity,
-              attributes: (cell.attributes ??
-                Prisma.JsonNull) as Prisma.InputJsonValue,
+              attributes: Prisma.JsonNull,
             },
             select: CELL_SELECT,
           });
-          if (cell.ref !== undefined) {
-            idByRef.set(cell.ref, row.id);
-          }
           cellRows.push(row);
         }
 
@@ -335,35 +341,45 @@ export class LayoutTemplatesService {
     });
   }
 
-  /** lookup_dtl ids for every code the cells use, by group. */
-  private async resolveCellLookups(cells: CreateLayoutDto['cells']) {
-    const codes = (pick: (c: CreateLayoutDto['cells'][number]) => string[]) => [
-      ...new Set(cells.flatMap(pick)),
-    ];
-    const byGroup = async (
-      group: string,
-      values: string[],
-      field: string,
-    ): Promise<Map<string, bigint>> => {
-      const ids = await this.lookups.idsOf(group, values, field);
-      return new Map(values.map((v, i) => [v, ids[i]!]));
+  /**
+   * Checks that each cell's cell type, unit type and position id is an active
+   * value of the right group, and either global or of this product type.
+   * Returns the lookup row (id, code) for each cell type id.
+   */
+  private async resolveCellValues(
+    cells: CreateLayoutDto['cells'],
+    productTypeId: bigint,
+  ): Promise<Map<bigint, { code: string; group: string }>> {
+    const ids = [
+      ...new Set(
+        cells.flatMap((c) => [c.cell_type_id, c.unit_type_id, c.position_id]),
+      ),
+    ].map((id) => BigInt(id));
+    const rows = await this.db.lookupDtl.findMany({
+      where: {
+        id: { in: ids },
+        isActive: true,
+        OR: [{ productTypeId: null }, { productTypeId }],
+        lookupMst: { code: { in: ['CELL_TYPE', 'UNIT_TYPE', 'POSITION'] } },
+      },
+      select: { id: true, code: true, lookupMst: { select: { code: true } } },
+    });
+    const found = new Map(
+      rows.map((r) => [r.id, { code: r.code, group: r.lookupMst.code }]),
+    );
+
+    const check = (id: number, group: string, field: string) => {
+      const value = found.get(BigInt(id));
+      if (value?.group !== group) {
+        throw new BadRequestException(`Invalid ${field}: ${id}`);
+      }
     };
-    const cellTypes = codes((c) => [c.cell_type_code]);
-    const unitTypes = codes((c) => [c.unit_type_code]);
-    const positions = codes((c) => [c.position_code]);
-    const priceTiers = codes((c) => [c.price_tier]);
-    const sellModes = codes((c) => [c.sell_mode]);
-    const flags = codes((c) => c.flags);
-    const [cellType, unitType, position, priceTier, sellMode, flag] =
-      await Promise.all([
-        byGroup('CELL_TYPE', cellTypes, 'cell_type_code'),
-        byGroup('UNIT_TYPE', unitTypes, 'unit_type_code'),
-        byGroup('POSITION', positions, 'position_code'),
-        byGroup('PRICE_TIER', priceTiers, 'price_tier'),
-        byGroup('SELL_MODE', sellModes, 'sell_mode'),
-        byGroup('CELL_FLAG', flags, 'flags'),
-      ]);
-    return { cellType, unitType, position, priceTier, sellMode, flag };
+    for (const cell of cells) {
+      check(cell.cell_type_id, 'CELL_TYPE', 'cell_type_id');
+      check(cell.unit_type_id, 'UNIT_TYPE', 'unit_type_id');
+      check(cell.position_id, 'POSITION', 'position_id');
+    }
+    return found;
   }
 
   private async cellsOut(rows: CellRow[]) {

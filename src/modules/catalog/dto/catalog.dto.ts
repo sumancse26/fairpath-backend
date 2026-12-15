@@ -62,24 +62,20 @@ export type LayoutListQuery = z.infer<typeof layoutListQuerySchema>;
 
 export const MAX_LAYOUT_CELLS = 500;
 
+/**
+ * One seat or berth on the grid. The lookup values are `lookup_dtl` ids
+ * (from GET /lookups), not codes. Capacity 0 is allowed for structure cells
+ * such as an aisle; sellable cells need at least 1 (checked in
+ * `analyzeLayout`).
+ */
 const layoutCellSchema = z.object({
-  /** Client key so cells can reference a parent before ids exist. */
-  ref: z.string().trim().min(1).max(50).optional(),
-  parent_ref: z.string().trim().min(1).max(50).nullish(),
-  part_no: z.number().int().min(1).max(20).default(1),
   row_index: z.number().int().min(0).max(500),
   col_index: z.number().int().min(0).max(500),
-  cell_type_code: lookupCode,
-  unit_type_code: lookupCode,
+  cell_type_id: positiveId,
+  unit_type_id: positiveId,
+  position_id: positiveId,
   label: z.string().trim().max(30).default(''),
-  position_code: lookupCode,
-  level: z.number().int().min(1).max(10).default(1),
-  group_id: z.string().trim().max(50).default(''),
-  price_tier: lookupCode.default('STANDARD'),
-  flags: z.array(lookupCode).max(20).default([]),
-  sell_mode: lookupCode.default('WHOLE_ONLY'),
   capacity: z.number().int().min(0).max(1000).default(1),
-  attributes: z.record(z.string(), z.unknown()).nullish(),
 });
 export type LayoutCellDto = z.infer<typeof layoutCellSchema>;
 
