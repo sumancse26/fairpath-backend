@@ -1,6 +1,8 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
@@ -113,6 +115,10 @@ export class FareRulesService {
    * posting the same identity again supersedes the active row: it is
    * deactivated and the new row carries `version + 1`, so bookings that stored
    * an older fare rule id keep pointing at the exact version they were priced with.
+   *
+   * With `dto.id` set it updates that rule the same way: the id must be the
+   * current version of a rule of this tenant, whose identity the body keeps,
+   * and the result is a new row superseding it (`supersedes` is that id).
    */
   async create(
     user: AuthUser | undefined,
@@ -189,6 +195,31 @@ export class FareRulesService {
       throw new BadRequestException(`Invalid currency: ${dto.currency}`);
     }
 
+    if (dto.id != null) {
+      const target = await this.db.fareRule.findFirst({
+        where: { id: BigInt(dto.id), tenantId },
+        select: {
+          offeringId: true,
+          serviceLineId: true,
+          componentTypeId: true,
+          priority: true,
+        },
+      });
+      if (!target) {
+        throw new NotFoundException(`Fare rule ${dto.id} not found`);
+      }
+      if (
+        target.offeringId !== offering.id ||
+        target.serviceLineId !== serviceLineId ||
+        target.componentTypeId !== componentTypeId ||
+        target.priority !== dto.priority
+      ) {
+        throw new UnprocessableEntityException(
+          'offering_id, service_line_id, component_type and priority identify a fare rule and cannot be changed; create a new fare rule instead',
+        );
+      }
+    }
+
     const row = await this.db.$transaction(async (tx) => {
       const identity: Prisma.FareRuleWhereInput = {
         tenantId,
@@ -214,6 +245,11 @@ export class FareRulesService {
         orderBy: { version: 'desc' },
         select: SELECT,
       });
+      if (dto.id != null && previous?.id !== BigInt(dto.id)) {
+        throw new ConflictException(
+          `Fare rule ${dto.id} has been superseded by version ${previous?.version}; update fare rule ${previous?.id}`,
+        );
+      }
 
       if (dto.is_active) {
         if (validFrom && validFrom > now) {

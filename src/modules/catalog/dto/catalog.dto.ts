@@ -215,6 +215,12 @@ export type FareRuleListQuery = z.infer<typeof fareRuleListQuerySchema>;
 const instant = z.iso.datetime({ offset: true });
 
 export const createFareRuleSchema = z.object({
+  /**
+   * Omit or null to add a fare rule. With the id of an existing rule, saves a
+   * new version that supersedes it; the rule's identity (offering_id,
+   * service_line_id, component_type, priority) must stay the same.
+   */
+  id: positiveId.nullish(),
   offering_id: positiveId,
   service_line_id: positiveId.nullish(),
   component_type: lookupCode,

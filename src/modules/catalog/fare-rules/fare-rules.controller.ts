@@ -6,7 +6,9 @@ import {
   HttpStatus,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import { TenantScope } from '../common/tenant-scope.decorator.js';
@@ -39,8 +41,14 @@ export class FareRulesController {
   create(
     @Body({ schema: createFareRuleSchema }) dto: CreateFareRuleDto,
     @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
     @TenantScope() tenantId?: string,
   ) {
+    if (dto.id != null) {
+      res.status(HttpStatus.OK);
+      res.locals.responseMessage =
+        'Fare rule updated successfully (new version created)';
+    }
     return this.fareRules.create(user, dto, tenantId);
   }
 }
