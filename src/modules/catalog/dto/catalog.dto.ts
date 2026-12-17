@@ -117,6 +117,8 @@ export const resourceListQuerySchema = z.object({
 export type ResourceListQuery = z.infer<typeof resourceListQuerySchema>;
 
 export const createResourceSchema = z.object({
+  /** Omit or null to register a new resource; an existing id updates it. */
+  id: positiveId.nullish(),
   product_type_id: positiveId,
   offering_id: positiveId,
   identifier: z.string().trim().min(1).max(100),
@@ -148,7 +150,11 @@ const serviceStopSchema = z.object({
 });
 
 export const createServiceLineSchema = z.object({
+  /** Same as `service_line.id`; either place works. */
+  id: positiveId.nullish(),
   service_line: z.object({
+    /** Omit or null to create; an existing id updates that service line. */
+    id: positiveId.nullish(),
     product_type_id: positiveId,
     code: businessCode,
     name,
@@ -157,6 +163,11 @@ export const createServiceLineSchema = z.object({
   stops: z.array(serviceStopSchema).min(2).max(200),
 });
 export type CreateServiceLineDto = z.infer<typeof createServiceLineSchema>;
+
+/** The service line id to update, from `service_line.id` or top-level `id`. */
+export function serviceLineTargetId(dto: CreateServiceLineDto): number | null {
+  return dto.service_line.id ?? dto.id ?? null;
+}
 
 // --------------------------------------------------------------- schedules
 
@@ -170,6 +181,8 @@ export type ScheduleListQuery = z.infer<typeof scheduleListQuerySchema>;
 const isoDate = z.iso.date();
 
 export const createScheduleSchema = z.object({
+  /** Omit or null to create a schedule; an existing id updates it. */
+  id: positiveId.nullish(),
   service_line_id: positiveId,
   resource_id: positiveId.nullish(),
   /** ISO weekdays: 1 = Monday ... 7 = Sunday. */

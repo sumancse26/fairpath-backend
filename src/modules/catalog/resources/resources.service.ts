@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
@@ -96,6 +97,10 @@ export class ResourcesService {
     return paginated(rows.map(toResource), total, page, limit);
   }
 
+  /**
+   * Registers a resource, or with `dto.id` set replaces that resource's
+   * fields and bumps its version.
+   */
   async create(
     user: AuthUser | undefined,
     dto: CreateResourceDto,
@@ -116,7 +121,8 @@ export class ResourcesService {
       tenantId,
       productTypeId,
     );
-    if (dto.status === 'RETIRED') {
+    const existingId = dto.id != null ? BigInt(dto.id) : null;
+    if (existingId === null && dto.status === 'RETIRED') {
       throw new UnprocessableEntityException(
         'A new resource cannot be RETIRED',
       );
@@ -130,9 +136,19 @@ export class ResourcesService {
 
     const created = await this.db.$transaction(async (tx) => {
       await this.catalog.lock(tx, `resource:${tenantId}`);
+      if (existingId !== null) {
+        const current = await tx.resource.findFirst({
+          where: { id: existingId, tenantId },
+          select: { id: true },
+        });
+        if (!current) {
+          throw new NotFoundException(`Resource ${dto.id} not found`);
+        }
+      }
       const clash = await tx.resource.findFirst({
         where: {
           tenantId,
+          ...(existingId !== null && { id: { not: existingId } }),
           OR: [
             { identifier: { equals: dto.identifier, mode: 'insensitive' } },
             ...(registrationNo
@@ -154,23 +170,30 @@ export class ResourcesService {
           'A resource with this identifier or registration number already exists',
         );
       }
-      const row = await tx.resource.create({
-        data: {
-          tenantId,
-          productTypeId,
-          offeringId: BigInt(dto.offering_id),
-          identifier: dto.identifier,
-          registrationNo,
-          statusId,
-          attributes: (dto.attributes ??
-            Prisma.JsonNull) as Prisma.InputJsonValue,
-        },
-        select: SELECT,
-      });
+      const values = {
+        productTypeId,
+        offeringId: BigInt(dto.offering_id),
+        identifier: dto.identifier,
+        registrationNo,
+        statusId,
+        attributes: (dto.attributes ??
+          Prisma.JsonNull) as Prisma.InputJsonValue,
+      };
+      const row =
+        existingId === null
+          ? await tx.resource.create({
+              data: { tenantId, ...values },
+              select: SELECT,
+            })
+          : await tx.resource.update({
+              where: { id: existingId },
+              data: { ...values, version: { increment: 1 } },
+              select: SELECT,
+            });
       await this.access.audit(tx, {
         tenantId,
         actorId,
-        action: 'CREATE',
+        action: existingId === null ? 'CREATE' : 'UPDATE',
         entity: 'RESOURCE',
         entityId: row.id,
         diff: { after: toResource(row) } as Prisma.InputJsonValue,

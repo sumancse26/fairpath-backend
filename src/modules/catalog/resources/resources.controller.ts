@@ -6,7 +6,9 @@ import {
   HttpStatus,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import { TenantScope } from '../common/tenant-scope.decorator.js';
@@ -39,8 +41,13 @@ export class ResourcesController {
   create(
     @Body({ schema: createResourceSchema }) dto: CreateResourceDto,
     @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
     @TenantScope() tenantId?: string,
   ) {
+    if (dto.id != null) {
+      res.status(HttpStatus.OK);
+      res.locals.responseMessage = 'Resource updated successfully';
+    }
     return this.resources.create(user, dto, tenantId);
   }
 }

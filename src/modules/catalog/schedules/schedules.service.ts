@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Prisma } from '../../../generated/prisma/client.js';
@@ -90,6 +91,9 @@ export class SchedulesService {
     return paginated(rows.map(toSchedule), total, page, limit);
   }
 
+  /**
+   * Creates a schedule, or with `dto.id` set replaces that schedule's fields.
+   */
   async create(
     user: AuthUser | undefined,
     dto: CreateScheduleDto,
@@ -157,7 +161,18 @@ export class SchedulesService {
       }
     }
 
-    const created = await this.db.$transaction(async (tx) => {
+    const existingId = dto.id != null ? BigInt(dto.id) : null;
+
+    const saved = await this.db.$transaction(async (tx) => {
+      if (existingId !== null) {
+        const current = await tx.schedule.findFirst({
+          where: { id: existingId, tenantId },
+          select: { id: true },
+        });
+        if (!current) {
+          throw new NotFoundException(`Schedule ${dto.id} not found`);
+        }
+      }
       if (resourceId !== null) {
         // A vehicle cannot depart twice at the same time on overlapping days.
         await this.catalog.lock(tx, `schedule-resource:${resourceId}`);
@@ -165,6 +180,7 @@ export class SchedulesService {
           where: {
             tenantId,
             resourceId,
+            ...(existingId !== null && { id: { not: existingId } }),
             departureTime,
             daysOfWeek: { hasSome: days },
             AND: [
@@ -180,29 +196,36 @@ export class SchedulesService {
           );
         }
       }
-      const row = await tx.schedule.create({
-        data: {
-          tenantId,
-          serviceLineId: line.id,
-          resourceId,
-          daysOfWeek: days,
-          departureTime,
-          validFrom,
-          validTo,
-        },
-        select: SELECT,
-      });
+      const values = {
+        serviceLineId: line.id,
+        resourceId,
+        daysOfWeek: days,
+        departureTime,
+        validFrom,
+        validTo,
+      };
+      const row =
+        existingId === null
+          ? await tx.schedule.create({
+              data: { tenantId, ...values },
+              select: SELECT,
+            })
+          : await tx.schedule.update({
+              where: { id: existingId },
+              data: values,
+              select: SELECT,
+            });
       await this.access.audit(tx, {
         tenantId,
         actorId,
-        action: 'CREATE',
+        action: existingId === null ? 'CREATE' : 'UPDATE',
         entity: 'SERVICE_LINE',
         entityId: line.id,
         diff: { schedule: toSchedule(row) } as Prisma.InputJsonValue,
       });
       return row;
     });
-    return toSchedule(created);
+    return toSchedule(saved);
   }
 }
 

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
@@ -15,9 +16,10 @@ import {
   CATALOG_READ,
   CatalogAccessService,
 } from '../common/catalog-access.service.js';
-import type {
-  CreateServiceLineDto,
-  ServiceLineListQuery,
+import {
+  serviceLineTargetId,
+  type CreateServiceLineDto,
+  type ServiceLineListQuery,
 } from '../dto/catalog.dto.js';
 import { orderStops } from './service-line-validation.js';
 
@@ -30,6 +32,15 @@ const SELECT = {
   code: true,
   name: true,
   status: { select: { code: true } },
+  serviceStops: {
+    select: {
+      seq: true,
+      locationId: true,
+      offsetMinutes: true,
+      isPickupDrop: true,
+    },
+    orderBy: { seq: 'asc' },
+  },
 } satisfies Prisma.ServiceLineSelect;
 
 type Row = Prisma.ServiceLineGetPayload<{ select: typeof SELECT }>;
@@ -86,7 +97,10 @@ export class ServiceLinesService {
     return paginated(rows.map(toServiceLine), total, page, limit);
   }
 
-  /** Creates the line and its ordered stops together. */
+  /**
+   * Creates the line and its ordered stops together. With an id set it
+   * instead replaces that line's fields and its whole stop list.
+   */
   async create(
     user: AuthUser | undefined,
     dto: CreateServiceLineDto,
@@ -123,10 +137,23 @@ export class ServiceLinesService {
       );
     }
 
-    const created = await this.db.$transaction(async (tx) => {
+    const targetId = serviceLineTargetId(dto);
+    const existingId = targetId !== null ? BigInt(targetId) : null;
+    const stopRows = stops.map((s) => ({
+      seq: s.seq,
+      locationId: BigInt(s.location_id),
+      offsetMinutes: s.offset_minutes,
+      isPickupDrop: s.is_pickup_drop,
+    }));
+
+    const saved = await this.db.$transaction(async (tx) => {
       await this.catalog.lock(tx, `service-line:${tenantId}:${line.code}`);
       const clash = await tx.serviceLine.findFirst({
-        where: { tenantId, code: line.code },
+        where: {
+          tenantId,
+          code: line.code,
+          ...(existingId !== null && { id: { not: existingId } }),
+        },
         select: { id: true },
       });
       if (clash) {
@@ -134,45 +161,54 @@ export class ServiceLinesService {
           `Service line code ${line.code} already exists`,
         );
       }
-      const row = await tx.serviceLine.create({
-        data: {
-          tenantId,
-          productTypeId,
-          code: line.code,
-          name: line.name,
-          statusId,
-          serviceStops: {
-            create: stops.map((s) => ({
-              seq: s.seq,
-              locationId: BigInt(s.location_id),
-              offsetMinutes: s.offset_minutes,
-              isPickupDrop: s.is_pickup_drop,
-            })),
+      let row: Row;
+      if (existingId === null) {
+        row = await tx.serviceLine.create({
+          data: {
+            tenantId,
+            productTypeId,
+            code: line.code,
+            name: line.name,
+            statusId,
+            serviceStops: { create: stopRows },
           },
-        },
-        select: SELECT,
-      });
+          select: SELECT,
+        });
+      } else {
+        const current = await tx.serviceLine.findFirst({
+          where: { id: existingId, tenantId },
+          select: { id: true },
+        });
+        if (!current) {
+          throw new NotFoundException(`Service line ${targetId} not found`);
+        }
+        await tx.serviceStop.deleteMany({
+          where: { serviceLineId: existingId },
+        });
+        row = await tx.serviceLine.update({
+          where: { id: existingId },
+          data: {
+            productTypeId,
+            code: line.code,
+            name: line.name,
+            statusId,
+            serviceStops: { create: stopRows },
+          },
+          select: SELECT,
+        });
+      }
       await this.access.audit(tx, {
         tenantId,
         actorId,
-        action: 'CREATE',
+        action: existingId === null ? 'CREATE' : 'UPDATE',
         entity: 'SERVICE_LINE',
         entityId: row.id,
-        diff: { after: toServiceLine(row), stops } as Prisma.InputJsonValue,
+        diff: { after: toServiceLine(row) } as Prisma.InputJsonValue,
       });
       return row;
     });
 
-    return {
-      ...toServiceLine(created),
-      stops: stops.map((s) => ({
-        service_line_id: Number(created.id),
-        seq: s.seq,
-        location_id: s.location_id,
-        offset_minutes: s.offset_minutes,
-        is_pickup_drop: s.is_pickup_drop,
-      })),
-    };
+    return toServiceLine(saved);
   }
 }
 
@@ -184,5 +220,12 @@ function toServiceLine(r: Row) {
     code: r.code,
     name: r.name,
     status: r.status.code,
+    stops: r.serviceStops.map((s) => ({
+      service_line_id: Number(r.id),
+      seq: s.seq,
+      location_id: Number(s.locationId),
+      offset_minutes: s.offsetMinutes,
+      is_pickup_drop: s.isPickupDrop,
+    })),
   };
 }

@@ -6,7 +6,9 @@ import {
   HttpStatus,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import { TenantScope } from '../common/tenant-scope.decorator.js';
@@ -39,8 +41,13 @@ export class SchedulesController {
   create(
     @Body({ schema: createScheduleSchema }) dto: CreateScheduleDto,
     @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
     @TenantScope() tenantId?: string,
   ) {
+    if (dto.id != null) {
+      res.status(HttpStatus.OK);
+      res.locals.responseMessage = 'Schedule updated successfully';
+    }
     return this.schedules.create(user, dto, tenantId);
   }
 }
