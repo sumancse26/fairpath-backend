@@ -80,7 +80,11 @@ const layoutCellSchema = z.object({
 export type LayoutCellDto = z.infer<typeof layoutCellSchema>;
 
 export const createLayoutSchema = z.object({
+  /** Omit or null to create a new template; an existing id updates that DRAFT. */
+  id: positiveId.nullish(),
   template: z.object({
+    /** Same as the top-level `id`; either place works. */
+    id: positiveId.nullish(),
     product_type_id: positiveId,
     offering_id: positiveId,
     name,
@@ -88,6 +92,11 @@ export const createLayoutSchema = z.object({
   cells: z.array(layoutCellSchema).min(1).max(MAX_LAYOUT_CELLS),
 });
 export type CreateLayoutDto = z.infer<typeof createLayoutSchema>;
+
+/** The template id to update, from `template.id` or the top-level `id`. */
+export function layoutTargetId(dto: CreateLayoutDto): number | null {
+  return dto.template.id ?? dto.id ?? null;
+}
 
 // --------------------------------------------------------------- resources
 

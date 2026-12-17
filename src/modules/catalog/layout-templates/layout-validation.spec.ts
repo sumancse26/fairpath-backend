@@ -40,10 +40,7 @@ describe('analyzeLayout', () => {
   });
 
   it.each([
-    [
-      'two cells in one slot',
-      [cell({ label: 'A' }), cell({ label: 'B' })],
-    ],
+    ['two cells in one slot', [cell({ label: 'A' }), cell({ label: 'B' })]],
     [
       'a duplicate seat label',
       [

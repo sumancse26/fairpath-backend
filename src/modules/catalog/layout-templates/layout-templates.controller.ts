@@ -7,13 +7,16 @@ import {
   Param,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import { TenantScope } from '../common/tenant-scope.decorator.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import {
   createLayoutSchema,
+  layoutTargetId,
   idPathSchema,
   layoutListQuerySchema,
   type CreateLayoutDto,
@@ -51,8 +54,13 @@ export class LayoutTemplatesController {
   create(
     @Body({ schema: createLayoutSchema }) dto: CreateLayoutDto,
     @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
     @TenantScope() tenantId?: string,
   ) {
+    if (layoutTargetId(dto) !== null) {
+      res.status(HttpStatus.OK);
+      res.locals.responseMessage = 'Layout template updated successfully';
+    }
     return this.layouts.create(user, dto, tenantId);
   }
 

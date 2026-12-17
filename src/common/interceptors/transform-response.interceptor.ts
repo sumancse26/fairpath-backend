@@ -33,14 +33,19 @@ export class TransformResponseInterceptor<T> implements NestInterceptor<
     context: ExecutionContext,
     next: CallHandler<T>,
   ): Observable<ApiResponse<T>> {
-    const message =
+    const defaultMessage =
       this.reflector.get<string>(RESPONSE_MESSAGE_KEY, context.getHandler()) ??
       'Success';
-
-    const statusCode = context.switchToHttp().getResponse().statusCode;
+    const response = context.switchToHttp().getResponse();
 
     return next.handle().pipe(
       map((res: any) => {
+        // Read after the handler ran so it can override either per request
+        // (`res.locals.responseMessage`, or a changed `res.status(...)`).
+        const message: string =
+          response.locals?.responseMessage ?? defaultMessage;
+        const statusCode: number = response.statusCode;
+
         if (res && typeof res === 'object' && 'data' in res && 'meta' in res) {
           return {
             success: true,

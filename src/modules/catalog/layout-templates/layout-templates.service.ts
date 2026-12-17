@@ -18,7 +18,11 @@ import {
   LAYOUT_PUBLISH,
   idOrNull,
 } from '../common/catalog-access.service.js';
-import type { CreateLayoutDto, LayoutListQuery } from '../dto/catalog.dto.js';
+import {
+  layoutTargetId,
+  type CreateLayoutDto,
+  type LayoutListQuery,
+} from '../dto/catalog.dto.js';
 import { analyzeLayout } from './layout-validation.js';
 
 const SORT_FIELDS = {
@@ -122,18 +126,27 @@ export class LayoutTemplatesService {
     );
     const row = await this.db.layoutTemplate.findFirst({
       where: { id: BigInt(id), ...this.catalog.tenantFilter(tenantId) },
-      select: {
-        ...SELECT,
-        layoutCells: { select: CELL_SELECT, orderBy: { id: 'asc' } },
-      },
+      select: SELECT,
     });
     if (!row) {
       throw new NotFoundException(`Layout template ${id} not found`);
     }
-    return { ...toLayout(row), cells: await this.cellsOut(row.layoutCells) };
+    // Cells are read with their own query: selecting the `flag_ids` BigInt[]
+    // column nested inside the template query crashes Prisma's result mapper
+    // ("e.map is not a function") with the pg adapter.
+    const cells = await this.db.layoutCell.findMany({
+      where: { layoutId: row.id },
+      select: CELL_SELECT,
+      orderBy: { id: 'asc' },
+    });
+    return { ...toLayout(row), cells: await this.cellsOut(cells) };
   }
 
-  /** Creates the template as DRAFT together with its cells, atomically. */
+  /**
+   * Creates the template as DRAFT together with its cells, atomically. With
+   * an id set it instead replaces the name and the whole cell grid of that
+   * existing DRAFT template.
+   */
   async create(
     user: AuthUser | undefined,
     dto: CreateLayoutDto,
@@ -168,19 +181,52 @@ export class LayoutTemplatesService {
       this.lookups.idOf('SELL_MODE', 'WHOLE_ONLY', 'sell_mode'),
     ]);
 
+    const targetId = layoutTargetId(dto);
+    const existingId = targetId !== null ? BigInt(targetId) : null;
+
     const created = await this.db.$transaction(
       async (tx) => {
-        const template = await tx.layoutTemplate.create({
-          data: {
-            tenantId,
-            productTypeId,
-            offeringId,
-            name: dto.template.name,
-            totalCapacity,
-            statusId: draftId,
-          },
-          select: SELECT,
-        });
+        let template: Row;
+        if (existingId === null) {
+          template = await tx.layoutTemplate.create({
+            data: {
+              tenantId,
+              productTypeId,
+              offeringId,
+              name: dto.template.name,
+              totalCapacity,
+              statusId: draftId,
+            },
+            select: SELECT,
+          });
+        } else {
+          await this.catalog.lock(tx, `layout-publish:${existingId}`);
+          const current = await tx.layoutTemplate.findFirst({
+            where: { id: existingId, tenantId },
+            select: SELECT,
+          });
+          if (!current) {
+            throw new NotFoundException(
+              `Layout template ${targetId} not found`,
+            );
+          }
+          if (current.status.code !== 'DRAFT') {
+            throw new ConflictException(
+              `Layout template is ${current.status.code}; only a DRAFT can be updated`,
+            );
+          }
+          await tx.layoutCell.deleteMany({ where: { layoutId: existingId } });
+          template = await tx.layoutTemplate.update({
+            where: { id: existingId },
+            data: {
+              productTypeId,
+              offeringId,
+              name: dto.template.name,
+              totalCapacity,
+            },
+            select: SELECT,
+          });
+        }
 
         // The grid is flat: every cell is part 1, level 1, with no parent and
         // default price tier and sell mode.
@@ -213,7 +259,7 @@ export class LayoutTemplatesService {
         await this.access.audit(tx, {
           tenantId,
           actorId,
-          action: 'CREATE',
+          action: existingId === null ? 'CREATE' : 'UPDATE',
           entity: 'LAYOUT_TEMPLATE',
           entityId: template.id,
           diff: {
