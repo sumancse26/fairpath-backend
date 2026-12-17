@@ -13,6 +13,7 @@ import {
 import { DatabaseService } from '../../../database/database.service.js';
 import { TtlCache } from '../../../common/utils/ttl-cache.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
+import { moveUnitsInTx } from '../../operations-allocation/allocation/move-units.js';
 import type {
   ApprovalRequestListQueryType,
   CreateApprovalRequestType,
@@ -311,14 +312,19 @@ export class ApprovalRequestsService {
 
   /**
    * Carries out what an approved request asked for, inside the decision's
-   * transaction so the two cannot diverge. Only LAYOUT_PUBLISH has an effect
-   * so far: it turns the DRAFT layout template PUBLISHED.
+   * transaction so the two cannot diverge. LAYOUT_PUBLISH turns the DRAFT
+   * layout template PUBLISHED; ALLOCATION_CHANGE_NEAR_DEPARTURE moves the
+   * requested seats into their new pool.
    */
   private async applyApproved(
     tx: Prisma.TransactionClient,
     request: ApprovalRequest,
   ): Promise<void> {
-    if ((await this.lookupCode(request.actionTypeId)) !== 'LAYOUT_PUBLISH') {
+    const action = await this.lookupCode(request.actionTypeId);
+    if (action === 'ALLOCATION_CHANGE_NEAR_DEPARTURE') {
+      return this.applyUnitMove(tx, request);
+    }
+    if (action !== 'LAYOUT_PUBLISH') {
       return;
     }
     const layoutId = (request.payload as { layout_id?: unknown } | null)
@@ -345,6 +351,36 @@ export class ApprovalRequestsService {
         'Layout template is no longer a DRAFT of this tenant',
       );
     }
+  }
+
+  /** Performs the seat move a checker approved (`POST /allocation/move-units` near departure). */
+  private async applyUnitMove(
+    tx: Prisma.TransactionClient,
+    request: ApprovalRequest,
+  ): Promise<void> {
+    const p = request.payload as {
+      trip_id?: unknown;
+      trip_unit_ids?: unknown;
+      to_pool_id?: unknown;
+      reason?: unknown;
+    } | null;
+    const unitIds = Array.isArray(p?.trip_unit_ids) ? p.trip_unit_ids : [];
+    if (
+      !Number.isSafeInteger(p?.trip_id) ||
+      !Number.isSafeInteger(p?.to_pool_id) ||
+      unitIds.length === 0 ||
+      !unitIds.every((id) => Number.isSafeInteger(id))
+    ) {
+      throw new ConflictException('Approval request has no seats to move');
+    }
+    await moveUnitsInTx(tx, {
+      tenantId: request.tenantId,
+      tripId: BigInt(p!.trip_id as number),
+      unitIds: (unitIds as number[]).map(BigInt),
+      toPoolId: BigInt(p!.to_pool_id as number),
+      actorId: request.makerId,
+      reason: typeof p!.reason === 'string' ? p!.reason : null,
+    });
   }
 
   /**

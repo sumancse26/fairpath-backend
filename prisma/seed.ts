@@ -435,6 +435,7 @@ const GLOBAL_LOOKUPS: LookupGroup[] = [
       ['REFUND_PROCESSED', 'Refund processed'],
       ['TRIP_OPENED', 'Trip opened for sale'],
       ['TRIP_DELAYED', 'Trip delayed'],
+      ['TRIP_RESOURCE_SWAPPED', 'Trip vehicle swapped'],
       ['TRIP_CANCELLED', 'Trip cancelled'],
       ['TRIP_DEPARTED', 'Trip departed'],
       ['TRIP_COMPLETED', 'Trip completed'],

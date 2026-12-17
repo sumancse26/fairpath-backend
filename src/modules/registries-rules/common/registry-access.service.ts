@@ -7,7 +7,8 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 
-type AuditAction = 'CREATE' | 'UPDATE' | 'DELETE';
+type AuditAction =
+  'CREATE' | 'UPDATE' | 'DELETE' | 'CANCEL' | 'ALLOCATE' | 'PUBLISH';
 
 /** Permission checks and audit writes shared by the Cluster C features. */
 @Injectable()
