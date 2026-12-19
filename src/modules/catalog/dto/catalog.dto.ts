@@ -41,9 +41,9 @@ export type OfferingListQuery = z.infer<typeof offeringListQuerySchema>;
 
 export const createOfferingSchema = z.object({
   product_type_id: positiveId,
-  code: businessCode,
   name,
-  selection_mode: lookupCode,
+  /** `lookup_dtl` id of a SELECTION_MODE value (from GET /lookups). */
+  selection_mode_id: positiveId,
   /** OFFERING_FEATURE codes, e.g. AC, WIFI. */
   features: z.array(lookupCode).max(50).default([]),
   is_active: z.boolean().default(true),
@@ -156,7 +156,6 @@ export const createServiceLineSchema = z.object({
     /** Omit or null to create; an existing id updates that service line. */
     id: positiveId.nullish(),
     product_type_id: positiveId,
-    code: businessCode,
     name,
     status: lookupCode.default('ACTIVE'),
   }),

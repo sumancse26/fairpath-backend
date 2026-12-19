@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
@@ -12,6 +12,7 @@ import {
   CatalogAccessService,
   idOrNull,
 } from '../common/catalog-access.service.js';
+import { codeBase, uniqueCode } from '../common/generate-code.js';
 import type {
   CreateOfferingDto,
   OfferingListQuery,
@@ -32,6 +33,7 @@ const SELECT = {
   name: true,
   isActive: true,
   version: true,
+  selectionModeId: true,
   selectionMode: { select: { code: true } },
   offeringFeatures: {
     select: { featureCode: true },
@@ -121,31 +123,22 @@ export class OfferingsService {
     const productTypeId = BigInt(dto.product_type_id);
 
     await this.catalog.assertProductType(productTypeId, tenantId);
-    const selectionModeId = await this.lookups.idOf(
+    const selectionModeId = await this.lookups.assertId(
       'SELECTION_MODE',
-      dto.selection_mode,
-      'selection_mode',
+      BigInt(dto.selection_mode_id),
+      'selection_mode_id',
     );
     const features = [...new Set(dto.features)];
     await this.lookups.idsOf('OFFERING_FEATURE', features, 'features');
 
     const created = await this.db.$transaction(async (tx) => {
-      await this.catalog.lock(
-        tx,
-        `offering:${tenantId ?? 'platform'}:${dto.code}`,
-      );
-      const clash = await tx.offering.findFirst({
-        where: { tenantId, code: dto.code },
-        select: { id: true },
-      });
-      if (clash) {
-        throw new ConflictException(`Offering code ${dto.code} already exists`);
-      }
+      await this.catalog.lock(tx, `offering:${tenantId ?? 'platform'}`);
+      const code = await this.generateCode(tx, tenantId, dto.name);
       const row = await tx.offering.create({
         data: {
           tenantId,
           productTypeId,
-          code: dto.code,
+          code,
           name: dto.name,
           selectionModeId,
           isActive: dto.is_active,
@@ -167,6 +160,24 @@ export class OfferingsService {
     });
     return toOffering(created);
   }
+
+  /** Slug of the name (e.g. "AC Sleeper" -> AC-SLEEPER), suffixed -2, -3... on clash. */
+  private async generateCode(
+    tx: Prisma.TransactionClient,
+    tenantId: bigint | null,
+    name: string,
+  ): Promise<string> {
+    const base = codeBase(name, 'OFFERING');
+    const taken = new Set(
+      (
+        await tx.offering.findMany({
+          where: { tenantId, code: { startsWith: base } },
+          select: { code: true },
+        })
+      ).map((r) => r.code),
+    );
+    return uniqueCode(base, taken);
+  }
 }
 
 function toOffering(r: Row) {
@@ -176,6 +187,7 @@ function toOffering(r: Row) {
     product_type_id: Number(r.productTypeId),
     code: r.code,
     name: r.name,
+    selection_mode_id: Number(r.selectionModeId),
     selection_mode: r.selectionMode.code,
     features: r.offeringFeatures.map((f) => f.featureCode),
     is_active: r.isActive,

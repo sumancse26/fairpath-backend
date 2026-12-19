@@ -16,6 +16,23 @@ export class LookupResolver {
     return id!;
   }
 
+  /** Confirms `id` is an active global value of `group`; a 400 naming the field otherwise. */
+  async assertId(group: string, id: bigint, field: string): Promise<bigint> {
+    const row = await this.db.lookupDtl.findFirst({
+      where: {
+        id,
+        isActive: true,
+        productTypeId: null,
+        lookupMst: { code: group },
+      },
+      select: { id: true },
+    });
+    if (!row) {
+      throw new BadRequestException(`Invalid ${field}: ${id}`);
+    }
+    return row.id;
+  }
+
   /** Ids for each code, in input order (duplicates removed). */
   async idsOf(group: string, codes: string[], field: string): Promise<bigint[]> {
     const unique = [...new Set(codes)];

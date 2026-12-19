@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -21,6 +20,7 @@ import {
   type CreateServiceLineDto,
   type ServiceLineListQuery,
 } from '../dto/catalog.dto.js';
+import { codeBase, uniqueCode } from '../common/generate-code.js';
 import { orderStops } from './service-line-validation.js';
 
 const SORT_FIELDS = { id: 'id', code: 'code', name: 'name' };
@@ -147,27 +147,23 @@ export class ServiceLinesService {
     }));
 
     const saved = await this.db.$transaction(async (tx) => {
-      await this.catalog.lock(tx, `service-line:${tenantId}:${line.code}`);
-      const clash = await tx.serviceLine.findFirst({
-        where: {
-          tenantId,
-          code: line.code,
-          ...(existingId !== null && { id: { not: existingId } }),
-        },
-        select: { id: true },
-      });
-      if (clash) {
-        throw new ConflictException(
-          `Service line code ${line.code} already exists`,
-        );
-      }
+      await this.catalog.lock(tx, `service-line:${tenantId}`);
       let row: Row;
       if (existingId === null) {
+        const base = codeBase(line.name, 'SERVICE-LINE');
+        const taken = new Set(
+          (
+            await tx.serviceLine.findMany({
+              where: { tenantId, code: { startsWith: base } },
+              select: { code: true },
+            })
+          ).map((r) => r.code),
+        );
         row = await tx.serviceLine.create({
           data: {
             tenantId,
             productTypeId,
-            code: line.code,
+            code: uniqueCode(base, taken),
             name: line.name,
             statusId,
             serviceStops: { create: stopRows },
@@ -189,7 +185,6 @@ export class ServiceLinesService {
           where: { id: existingId },
           data: {
             productTypeId,
-            code: line.code,
             name: line.name,
             statusId,
             serviceStops: { create: stopRows },
