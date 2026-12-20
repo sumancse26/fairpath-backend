@@ -215,3 +215,56 @@ export function pickBaseFare(
   });
   return live[0] ?? null;
 }
+
+export interface TimedStop {
+  seq: number;
+  scheduledArr: Date | null;
+  scheduledDep: Date | null;
+}
+
+/**
+ * Shifts stops from `fromSeq` onward by `minutes` and checks every time on the
+ * trip still runs forward (no stop departs before it arrives, nor arrives
+ * before the previous stop departed). Returns only the shifted stops; a 422 if
+ * there is none or the order would break.
+ */
+export function shiftStops<T extends TimedStop>(
+  stops: T[],
+  fromSeq: number,
+  minutes: number,
+): T[] {
+  const ordered = [...stops].sort((a, b) => a.seq - b.seq);
+  const shifted = ordered.map((s) =>
+    s.seq < fromSeq
+      ? s
+      : {
+          ...s,
+          scheduledArr: s.scheduledArr
+            ? addMinutes(s.scheduledArr, minutes)
+            : null,
+          scheduledDep: s.scheduledDep
+            ? addMinutes(s.scheduledDep, minutes)
+            : null,
+        },
+  );
+  if (!shifted.some((s) => s.seq >= fromSeq)) {
+    throw new UnprocessableEntityException(
+      `Trip has no stop from sequence ${fromSeq}`,
+    );
+  }
+  let last = -Infinity;
+  for (const s of shifted) {
+    for (const t of [s.scheduledArr, s.scheduledDep]) {
+      if (!t) {
+        continue;
+      }
+      if (t.getTime() < last) {
+        throw new UnprocessableEntityException(
+          `A delay of ${minutes} minutes from stop ${fromSeq} would put stop ${s.seq} before the stop ahead of it`,
+        );
+      }
+      last = t.getTime();
+    }
+  }
+  return shifted.filter((s) => s.seq >= fromSeq);
+}

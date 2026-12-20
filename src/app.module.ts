@@ -25,6 +25,9 @@ import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-use
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { OperationsAllocationModule } from './modules/operations-allocation/operations-allocation.module.js';
+import { BookingMoneyModule } from './modules/booking-money/booking-money.module.js';
+import { SupplierIntegrationModule } from './modules/supplier-integration/supplier-integration.module.js';
+import { CrewManagementModule } from './modules/crew-management/crew-management.module.js';
 import { LocationsModule } from './modules/catalog/locations/locations.module.js';
 import { LookupsModule } from './modules/lookups/lookups.module.js';
 import { CustomersIntegrationModule } from './modules/customers-integration/customers-integration.module.js';
@@ -102,6 +105,9 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     LocationsModule,
     CatalogModule,
     OperationsAllocationModule,
+    BookingMoneyModule,
+    SupplierIntegrationModule,
+    CrewManagementModule,
     LookupsModule,
     CustomersIntegrationModule,
     RegistriesRulesModule,

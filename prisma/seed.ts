@@ -903,7 +903,11 @@ const GLOBAL_LOOKUPS: LookupGroup[] = [
     'Supplier connection status',
     'supplier_connection.status_id',
     [
+      // The first four are the statuses the API doc lists for POST /supplier-connections.
+      ['DRAFT', 'Draft'],
+      ['TESTING', 'Testing'],
       ['ACTIVE', 'Active'],
+      ['SUSPENDED', 'Suspended'],
       ['INACTIVE', 'Inactive'],
       ['ERROR', 'Error'],
     ],

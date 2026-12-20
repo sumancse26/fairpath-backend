@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
@@ -17,6 +22,8 @@ import {
 } from './inventory.js';
 
 type Tx = Prisma.TransactionClient;
+
+export const DEFAULT_BOOKING_PAYMENT_TTL_MINUTES = 15;
 
 /** The authenticated caller of a Cluster E route, customer or staff. */
 export type Caller =
@@ -250,6 +257,7 @@ export class OperationsAccessService {
       this.idOf('HOLD_STATUS', 'ACTIVE'),
       this.idOf('HOLD_STATUS', 'EXPIRED'),
     ]);
+    await this.expireUnpaidBookings(tx, tripId);
     const stale = await tx.hold.findMany({
       where: { tripId, statusId: activeId, expiresAt: { lt: new Date() } },
       select: { id: true },
@@ -279,44 +287,151 @@ export class OperationsAccessService {
     for (const item of items) {
       counts.set(item.tripUnitId, (counts.get(item.tripUnitId) ?? 0) + 1);
     }
+    await this.releaseHeldUnits(tx, counts);
+    await tx.unitSpan.deleteMany({ where: { holdId: { in: holdIds } } });
+  }
+
+  /** Lowers `held_qty` of each unit by its count and re-derives the unit status. */
+  releaseHeldUnits(tx: Tx, counts: Map<bigint, number>): Promise<void> {
+    return this.adjustUnits(tx, counts, -1, 0, false);
+  }
+
+  /** Turns held seats into sold seats (payment captured). 409 if a unit is not held that much. */
+  moveHeldToSold(tx: Tx, counts: Map<bigint, number>): Promise<void> {
+    return this.adjustUnits(tx, counts, -1, 1, true);
+  }
+
+  /** Gives sold seats back (booking cancelled after payment). */
+  releaseSoldUnits(tx: Tx, counts: Map<bigint, number>): Promise<void> {
+    return this.adjustUnits(tx, counts, 0, -1, false);
+  }
+
+  /**
+   * Adds `count * heldDelta` to `held_qty` and `count * soldDelta` to
+   * `sold_qty` of each unit (read FOR UPDATE, in id order) and re-derives the
+   * status. A count below zero is clamped, or a 409 when `strict`.
+   */
+  private async adjustUnits(
+    tx: Tx,
+    counts: Map<bigint, number>,
+    heldDelta: number,
+    soldDelta: number,
+    strict: boolean,
+  ): Promise<void> {
     const unitIds = [...counts.keys()].sort((a, b) => (a < b ? -1 : 1));
-    if (unitIds.length > 0) {
-      const [statusIds, rows] = await Promise.all([
-        this.unitStatusIds(),
-        tx.$queryRaw<
-          {
-            id: bigint;
-            statusId: bigint;
-            capacity: number;
-            heldQty: number;
-            soldQty: number;
-          }[]
-        >`SELECT id, status_id AS "statusId", capacity,
-                 held_qty AS "heldQty", sold_qty AS "soldQty"
-          FROM trip_unit WHERE id IN (${Prisma.join(unitIds)})
-          ORDER BY id FOR UPDATE`,
-      ]);
-      const codeOf = new Map(
-        Object.entries(statusIds).map(([code, id]) => [id, code]),
-      );
-      for (const row of rows) {
-        const heldQty = Math.max(0, row.heldQty - (counts.get(row.id) ?? 0));
-        const code = unitStatusFor(codeOf.get(row.statusId) ?? 'AVAILABLE', {
-          capacity: row.capacity,
+    if (unitIds.length === 0) {
+      return;
+    }
+    const [statusIds, rows] = await Promise.all([
+      this.unitStatusIds(),
+      tx.$queryRaw<
+        {
+          id: bigint;
+          statusId: bigint;
+          capacity: number;
+          heldQty: number;
+          soldQty: number;
+        }[]
+      >`SELECT id, status_id AS "statusId", capacity,
+               held_qty AS "heldQty", sold_qty AS "soldQty"
+        FROM trip_unit WHERE id IN (${Prisma.join(unitIds)})
+        ORDER BY id FOR UPDATE`,
+    ]);
+    const codeOf = new Map(
+      Object.entries(statusIds).map(([code, id]) => [id, code]),
+    );
+    for (const row of rows) {
+      const n = counts.get(row.id) ?? 0;
+      const rawHeld = row.heldQty + heldDelta * n;
+      const rawSold = row.soldQty + soldDelta * n;
+      if (strict && (rawHeld < 0 || rawSold < 0)) {
+        throw new ConflictException(
+          `Seat ${row.id} is no longer held for this booking`,
+        );
+      }
+      const heldQty = Math.max(0, rawHeld);
+      const soldQty = Math.max(0, rawSold);
+      const code = unitStatusFor(codeOf.get(row.statusId) ?? 'AVAILABLE', {
+        capacity: row.capacity,
+        heldQty,
+        soldQty,
+      });
+      await tx.tripUnit.update({
+        where: { id: row.id },
+        data: {
           heldQty,
-          soldQty: row.soldQty,
-        });
-        await tx.tripUnit.update({
-          where: { id: row.id },
-          data: {
-            heldQty,
-            statusId: statusIds[code],
-            version: { increment: 1 },
-          },
-        });
+          soldQty,
+          statusId: statusIds[code],
+          version: { increment: 1 },
+        },
+      });
+    }
+  }
+
+  /**
+   * Expires bookings of this trip that stayed unpaid (status HELD) past the
+   * tenant's `BOOKING_PAYMENT_TTL_MINUTES` and gives their seats back. The
+   * caller must already hold the trip's inventory lock.
+   */
+  async expireUnpaidBookings(tx: Tx, tripId: bigint): Promise<number> {
+    const trip = await tx.trip.findUnique({
+      where: { id: tripId },
+      select: { tenantId: true },
+    });
+    if (!trip) {
+      return 0;
+    }
+    const ttl = await this.numberSetting(
+      trip.tenantId,
+      'BOOKING_PAYMENT_TTL_MINUTES',
+      DEFAULT_BOOKING_PAYMENT_TTL_MINUTES,
+    );
+    const [heldId, expiredId, activeItemId, cancelledItemId] =
+      await Promise.all([
+        this.idOf('BOOKING_STATUS', 'HELD'),
+        this.idOf('BOOKING_STATUS', 'EXPIRED'),
+        this.idOf('BOOKING_ITEM_STATUS', 'ACTIVE'),
+        this.idOf('BOOKING_ITEM_STATUS', 'CANCELLED'),
+      ]);
+    const stale = await tx.booking.findMany({
+      where: {
+        tenantId: trip.tenantId,
+        statusId: heldId,
+        createdAt: { lt: new Date(Date.now() - ttl * 60_000) },
+        bookingItems: { some: { tripId } },
+      },
+      select: { id: true },
+    });
+    if (stale.length === 0) {
+      return 0;
+    }
+    const bookingIds = stale.map((b) => b.id);
+    const items = await tx.bookingItem.findMany({
+      where: { bookingId: { in: bookingIds }, statusId: activeItemId },
+      select: { id: true, tripUnitId: true },
+    });
+    const counts = new Map<bigint, number>();
+    for (const item of items) {
+      if (item.tripUnitId !== null) {
+        counts.set(item.tripUnitId, (counts.get(item.tripUnitId) ?? 0) + 1);
       }
     }
-    await tx.unitSpan.deleteMany({ where: { holdId: { in: holdIds } } });
+    await this.releaseHeldUnits(tx, counts);
+    const itemIds = items.map((i) => i.id);
+    await tx.unitSpan.deleteMany({ where: { bookingItemId: { in: itemIds } } });
+    await tx.bookingItem.updateMany({
+      where: { id: { in: itemIds } },
+      data: { statusId: cancelledItemId },
+    });
+    await tx.booking.updateMany({
+      where: { id: { in: bookingIds } },
+      data: { statusId: expiredId },
+    });
+    // Nothing was paid, so a promo used on these bookings can be used again.
+    await tx.promoRedemption.deleteMany({
+      where: { bookingId: { in: bookingIds } },
+    });
+    return bookingIds.length;
   }
 
   // ------------------------------------------------------------- trips
@@ -358,6 +473,8 @@ export class OperationsAccessService {
     entry: {
       tenantId: bigint;
       eventCode: string;
+      /** EVENT_TOPIC code; defaults to TRIP. */
+      topicCode?: string;
       payload: Prisma.InputJsonValue;
     },
   ): Promise<void> {
@@ -374,7 +491,7 @@ export class OperationsAccessService {
       return;
     }
     const [topicId, statusId] = await Promise.all([
-      this.idOf('EVENT_TOPIC', 'TRIP', 'topic'),
+      this.idOf('EVENT_TOPIC', entry.topicCode ?? 'TRIP', 'topic'),
       this.idOf('OUTBOX_STATUS', 'PENDING'),
     ]);
     await tx.outboxEvent.create({

@@ -105,7 +105,7 @@ export class OfferingsService {
 
   /**
    * Tenant staff create tenant offerings. A super admin creates a platform
-   * preset unless `X-Tenant-ID` selects a tenant.
+   * preset unless the `tenant_id` cookie selects a tenant.
    */
   async create(
     user: AuthUser | undefined,

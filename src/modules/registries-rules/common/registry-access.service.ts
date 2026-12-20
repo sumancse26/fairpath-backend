@@ -8,7 +8,14 @@ import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 
 type AuditAction =
-  'CREATE' | 'UPDATE' | 'DELETE' | 'CANCEL' | 'ALLOCATE' | 'PUBLISH';
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'CANCEL'
+  | 'ALLOCATE'
+  | 'PUBLISH'
+  | 'APPROVE'
+  | 'REFUND';
 
 /** Permission checks and audit writes shared by the Cluster C features. */
 @Injectable()

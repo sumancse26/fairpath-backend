@@ -15,13 +15,6 @@ const lookupCode = z
   .toUpperCase()
   .regex(/^[A-Z][A-Z0-9_]{0,49}$/, 'must be an UPPER_SNAKE code');
 
-/** A catalog business code, e.g. RT-DAC-CTG-EXP. */
-const businessCode = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z0-9][A-Z0-9_.-]{0,49}$/, 'letters, digits, "_", "-" or "."');
-
 const name = z.string().trim().min(1).max(100);
 const positiveId = z.number().int().positive();
 const search = z.string().trim().min(1).max(100).optional();

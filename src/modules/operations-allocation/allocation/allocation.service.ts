@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -12,6 +13,7 @@ import { paginated, parseSort } from '../../registries-rules/common/list.js';
 import { RegistryAccessService } from '../../registries-rules/common/registry-access.service.js';
 import { OperationsAccessService } from '../common/operations-access.service.js';
 import { SYSTEM_POOLS } from '../common/inventory.js';
+import { PRE_DEPARTURE_STATUSES } from '../trips/trip-status.js';
 import type {
   AllocationEventListQuery,
   AllocationRuleListQuery,
@@ -95,6 +97,7 @@ export class AllocationService {
       where: { id: tripId, tenantId },
       select: {
         id: true,
+        status: { select: { code: true } },
         tripStops: {
           select: { scheduledDep: true },
           orderBy: { seq: 'asc' },
@@ -104,6 +107,11 @@ export class AllocationService {
     });
     if (!trip) {
       throw new NotFoundException(`Trip ${dto.trip_id} not found`);
+    }
+    if (!PRE_DEPARTURE_STATUSES.has(trip.status.code)) {
+      throw new ConflictException(
+        `Trip is ${trip.status.code}; seats can only move before departure`,
+      );
     }
 
     const departure = trip.tripStops[0]?.scheduledDep ?? null;
@@ -249,6 +257,11 @@ export class AllocationService {
       if (target.id === pool.id) {
         throw new UnprocessableEntityException(
           'release_to_pool_id must differ from pool_id',
+        );
+      }
+      if (SYSTEM_POOLS.includes(target.code)) {
+        throw new UnprocessableEntityException(
+          `A rule cannot release into the ${target.code} pool`,
         );
       }
     }

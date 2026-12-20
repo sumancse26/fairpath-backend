@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ConflictException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { moveUnitsInTx } from './allocation/move-units.js';
+import { sameHoldRequest, type HoldResult } from './holds/holds.service.js';
 import { pickQuotaUnits, ruleCoversTrip } from './allocation/rule-scope.js';
 import { freeQty, unitStatusFor } from './common/inventory.js';
 import { generateTripsSchema, tripDelaySchema } from './dto/operations.dto.js';
@@ -14,6 +16,7 @@ import {
   parseDate,
   pickBaseFare,
   scheduleDates,
+  shiftStops,
   type FareRuleCandidate,
   type LayoutPartInput,
 } from './trips/trip-generation.js';
@@ -322,6 +325,24 @@ describe('planSwap', () => {
     ).toThrow(ConflictException);
   });
 
+  it('lets an occupied seat take a label before a free seat can claim it', () => {
+    const plan = planSwap([old(1n, 'A1'), old(2n, 'Z9', 1)], [draft('A1')]);
+    expect(plan.keep).toEqual([{ oldId: 2n, draft: draft('A1') }]);
+    expect(plan.remove).toEqual([1n]);
+  });
+
+  it('prefers a new seat whose label no old seat uses when moving by type', () => {
+    const plan = planSwap(
+      [old(1n, 'A1'), old(2n, 'Z9', 1)],
+      [draft('A1'), draft('B1')],
+    );
+    expect(plan.keep).toEqual([
+      { oldId: 2n, draft: draft('B1') },
+      { oldId: 1n, draft: draft('A1') },
+    ]);
+    expect(plan.create).toHaveLength(0);
+  });
+
   it('removes free unmatched seats, blocks referenced ones and creates the rest', () => {
     const plan = planSwap(
       [
@@ -401,6 +422,110 @@ describe('delay body', () => {
     expect(tripDelaySchema.safeParse({ delay_minutes: 0 }).success).toBe(false);
     expect(tripDelaySchema.safeParse({ delay_minutes: 5000 }).success).toBe(
       false,
+    );
+  });
+});
+
+describe('shiftStops', () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 20, h));
+  const stops = [
+    { seq: 1, scheduledArr: null, scheduledDep: at(8) },
+    { seq: 2, scheduledArr: at(10), scheduledDep: at(10) },
+    { seq: 3, scheduledArr: at(12), scheduledDep: null },
+  ];
+
+  it('shifts only the stops from the given sequence', () => {
+    const out = shiftStops(stops, 2, 30);
+    expect(out.map((s) => s.seq)).toEqual([2, 3]);
+    expect(out[0]!.scheduledArr).toEqual(
+      new Date(at(10).getTime() + 1_800_000),
+    );
+    expect(out[1]!.scheduledDep).toBeNull();
+  });
+
+  it('refuses an early shift that puts a stop before the one ahead of it', () => {
+    expect(() => shiftStops(stops, 2, -180)).toThrow(
+      UnprocessableEntityException,
+    );
+    expect(shiftStops(stops, 1, -180)).toHaveLength(3);
+  });
+
+  it('refuses a sequence past the last stop', () => {
+    expect(() => shiftStops(stops, 9, 10)).toThrow(/no stop/);
+  });
+});
+
+describe('hold idempotency', () => {
+  const saved = {
+    hold: { trip_id: 7 },
+    items: [{ trip_unit_id: 3 }, { trip_unit_id: 1 }],
+  } as unknown as HoldResult;
+
+  it('replays only the same trip and set of seats', () => {
+    expect(sameHoldRequest(saved, 7, [1n, 3n, 1n])).toBe(true);
+    expect(sameHoldRequest(saved, 8, [1n, 3n])).toBe(false);
+    expect(sameHoldRequest(saved, 7, [1n])).toBe(false);
+    expect(sameHoldRequest(saved, 7, [1n, 4n])).toBe(false);
+  });
+});
+
+describe('moveUnitsInTx', () => {
+  const unit = (id: bigint, over: object = {}) => ({
+    id,
+    poolId: 1n,
+    heldQty: 0,
+    soldQty: 0,
+    status: { code: 'AVAILABLE' },
+    ...over,
+  });
+  const txWith = (units: object[], status = 'OPEN') => ({
+    $executeRaw: vi.fn(),
+    trip: {
+      findFirst: vi
+        .fn()
+        .mockResolvedValue({ id: 9n, status: { code: status } }),
+    },
+    tripUnit: {
+      findMany: vi.fn().mockResolvedValue(units),
+      updateMany: vi.fn(),
+    },
+    allocationEvent: { createManyAndReturn: vi.fn().mockResolvedValue([]) },
+  });
+  const params = (unitIds: bigint[]) => ({
+    tenantId: 1n,
+    tripId: 9n,
+    unitIds,
+    toPoolId: 2n,
+    actorId: 5n,
+    reason: null,
+  });
+
+  it('frees moved seats from their branch or agent quota', async () => {
+    const tx = txWith([unit(1n)]);
+    await moveUnitsInTx(tx as never, params([1n]));
+    expect(tx.tripUnit.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          poolId: 2n,
+          branchId: null,
+          agentId: null,
+        }),
+      }),
+    );
+  });
+
+  it('refuses a multi-place unit that is still partly held or sold', async () => {
+    const tx = txWith([unit(1n, { heldQty: 1 })]);
+    await expect(moveUnitsInTx(tx as never, params([1n]))).rejects.toThrow(
+      ConflictException,
+    );
+    expect(tx.tripUnit.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses a trip that has already departed', async () => {
+    const tx = txWith([unit(1n)], 'DEPARTED');
+    await expect(moveUnitsInTx(tx as never, params([1n]))).rejects.toThrow(
+      /DEPARTED/,
     );
   });
 });

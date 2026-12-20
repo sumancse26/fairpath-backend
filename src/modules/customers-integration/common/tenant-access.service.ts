@@ -12,7 +12,8 @@ import { parseIdHeader } from './id.js';
 /**
  * Decides which tenant a staff request acts on and whether the user may do it.
  *
- * - Platform super admins pick the tenant with the `X-Tenant-ID` header.
+ * - Platform super admins pick the tenant with the `tenant_id` cookie (or the
+ *   `X-Tenant-ID` header when no cookie is sent).
  * - Everyone else is pinned to their own tenant and needs the permission
  *   (e.g. `apikey.manage`) on their role; a different `X-Tenant-ID` is refused.
  */
@@ -39,7 +40,7 @@ export class TenantAccessService {
       if (requested === undefined) {
         if (required) {
           throw new BadRequestException(
-            'X-Tenant-ID header is required for platform staff',
+            'Select a tenant first (tenant_id cookie) for platform staff',
           );
         }
         return undefined;

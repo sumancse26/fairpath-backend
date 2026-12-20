@@ -11,7 +11,6 @@ import type { AuthUser } from '../../auth/types/auth.types.js';
 import type { CustomerPrincipal } from '../../customers-integration/customer-auth/customer-auth.constants.js';
 import { paginated, parseSort } from '../../registries-rules/common/list.js';
 import { RegistryAccessService } from '../../registries-rules/common/registry-access.service.js';
-import { applyDueReleases } from '../allocation/due-releases.js';
 import {
   pickQuotaUnits,
   ruleCoversTrip,
@@ -27,10 +26,11 @@ import type {
   TripStatusDto,
 } from '../dto/operations.dto.js';
 import {
-  addMinutes,
+  shiftStops,
   buildStops,
   buildTripCode,
   departureInstant,
+  formatDateKey,
   parseDate,
   pickBaseFare,
   scheduleDates,
@@ -40,7 +40,6 @@ import {
   TRIP_WITH_LAYOUT,
   toStop,
   toTrip,
-  tripContext,
 } from './trip-shared.js';
 import { TripSupportService } from './trip-support.service.js';
 import {
@@ -230,14 +229,19 @@ export class TripsService {
       take: MAX_SEARCH_CANDIDATES,
     });
 
+    const now = Date.now();
     const served = candidates.flatMap((t) => {
       const from = t.tripStops.find((s) => s.locationId === origin);
       const to = t.tripStops.find((s) => s.locationId === destination);
-      return from && to && from.seq < to.seq ? [{ trip: t, from, to }] : [];
+      // Skip trips that already left the origin: nothing there can be sold.
+      const gone = !!from?.scheduledDep && from.scheduledDep.getTime() <= now;
+      return from && to && from.seq < to.seq && !gone
+        ? [{ trip: t, from, to }]
+        : [];
     });
     await this.support.settleTrips(served.map((s) => s.trip));
 
-    const poolFilter = await this.support.poolFilter(caller, undefined);
+    const poolFilter = await this.support.holdableFilter(caller);
     const tripIds = served.map((s) => s.trip.id);
     const sums =
       tripIds.length === 0
@@ -342,6 +346,11 @@ export class TripsService {
     if (schedule.serviceLine.status.code === 'INACTIVE') {
       throw new UnprocessableEntityException('Service line is inactive');
     }
+    if (schedule.serviceLine.serviceStops.length < 2) {
+      throw new UnprocessableEntityException(
+        'Service line needs at least two stops before trips can be generated',
+      );
+    }
 
     const dates = scheduleDates(
       schedule,
@@ -351,6 +360,17 @@ export class TripsService {
     if (dates.length === 0) {
       throw new UnprocessableEntityException(
         'The schedule does not run on any date in that range',
+      );
+    }
+    // A trip whose departure has already passed can never be sold.
+    const now = Date.now();
+    const past = dates.filter(
+      (d) => departureInstant(d, schedule.departureTime).getTime() <= now,
+    );
+    const upcoming = dates.filter((d) => !past.includes(d));
+    if (upcoming.length === 0) {
+      throw new UnprocessableEntityException(
+        'Every departure in that range has already passed',
       );
     }
 
@@ -416,7 +436,7 @@ export class TripsService {
       }),
     ]);
 
-    const plan = dates.map((date) => {
+    const plan = upcoming.map((date) => {
       const departure = departureInstant(date, schedule.departureTime);
       const base = pickBaseFare(
         fareRules.filter((r) => r.componentTypeId === baseTypeId),
@@ -443,14 +463,36 @@ export class TripsService {
     const have = new Set(existing.map((t) => t.tripCode));
 
     const created: ReturnType<typeof toTrip>[] = [];
-    const skipped: { date: string; trip_code: string }[] = [];
+    const skipped: { date: string; trip_code: string; reason: string }[] =
+      past.map((date) => ({
+        date: formatDateKey(date),
+        trip_code: buildTripCode(schedule.id, date),
+        reason: 'DEPARTURE_PASSED',
+      }));
+    const skip = (p: { date: Date; code: string }) =>
+      skipped.push({
+        date: formatDateKey(p.date),
+        trip_code: p.code,
+        reason: 'ALREADY_EXISTS',
+      });
+
+    // The vehicle must be free for every new trip before any is created.
+    const fresh = plan.filter((p) => !have.has(p.code));
+    for (const p of fresh) {
+      await this.support.assertResourceFree(
+        {
+          id: 0n,
+          departureDate: p.date,
+          tripStops: buildStops(schedule.serviceLine.serviceStops, p.departure),
+        },
+        schedule.resourceId,
+        tenantId,
+      );
+    }
 
     for (const p of plan) {
       if (have.has(p.code)) {
-        skipped.push({
-          date: p.date.toISOString().slice(0, 10),
-          trip_code: p.code,
-        });
+        skip(p);
         continue;
       }
       const stops = buildStops(schedule.serviceLine.serviceStops, p.departure);
@@ -481,6 +523,25 @@ export class TripsService {
 
       const trip = await this.db.$transaction(
         async (tx) => {
+          // trip_code has no unique index, so serialise concurrent generation.
+          await this.ops.lock(tx, `trip-code:${tenantId}:${p.code}`);
+          const dup = await tx.trip.findFirst({
+            where: { tenantId, tripCode: p.code },
+            select: { id: true },
+          });
+          if (dup) {
+            return null;
+          }
+          // Same lock as a vehicle swap, so the two cannot double-book it.
+          await this.ops.lock(
+            tx,
+            `resource:${tenantId}:${schedule.resourceId}`,
+          );
+          await this.support.assertResourceFree(
+            { id: 0n, departureDate: p.date, tripStops: stops },
+            schedule.resourceId!,
+            tenantId,
+          );
           const row = await tx.trip.create({
             data: {
               tenantId,
@@ -536,7 +597,11 @@ export class TripsService {
         },
         { timeout: 60_000 },
       );
-      created.push(toTrip(trip));
+      if (trip) {
+        created.push(toTrip(trip));
+      } else {
+        skip(p);
+      }
     }
     return { trips: created, skipped };
   }
@@ -653,27 +718,28 @@ export class TripsService {
         throw new ConflictException(`Trip is ${trip.status.code}`);
       }
       const stops = await tx.tripStop.findMany({
-        where: { tripId: trip.id, seq: { gte: fromSeq } },
+        where: { tripId: trip.id },
         orderBy: { seq: 'asc' },
       });
-      if (stops.length === 0) {
-        throw new UnprocessableEntityException(
-          `Trip has no stop from sequence ${fromSeq}`,
-        );
-      }
-      for (const s of stops) {
+      const shifted = shiftStops(stops, fromSeq, dto.delay_minutes);
+      for (const s of shifted) {
         await tx.tripStop.update({
           where: { tripId_seq: { tripId: s.tripId, seq: s.seq } },
-          data: {
-            scheduledArr: s.scheduledArr
-              ? addMinutes(s.scheduledArr, dto.delay_minutes)
-              : null,
-            scheduledDep: s.scheduledDep
-              ? addMinutes(s.scheduledDep, dto.delay_minutes)
-              : null,
-          },
+          data: { scheduledArr: s.scheduledArr, scheduledDep: s.scheduledDep },
         });
       }
+      // Hold and booking spans copy the stop times; keep them in step.
+      await tx.$executeRaw`
+        UPDATE unit_span us
+        SET start_time = CASE WHEN us.start_stop_seq >= ${fromSeq}
+                              THEN us.start_time + make_interval(mins => ${dto.delay_minutes}::int)
+                              ELSE us.start_time END,
+            end_time = CASE WHEN us.end_stop_seq >= ${fromSeq}
+                            THEN us.end_time + make_interval(mins => ${dto.delay_minutes}::int)
+                            ELSE us.end_time END
+        FROM trip_unit tu
+        WHERE tu.id = us.trip_unit_id AND tu.trip_id = ${trip.id}
+          AND us.end_stop_seq >= ${fromSeq}`;
       const updated = await tx.trip.update({
         where: { id: trip.id },
         data: { version: { increment: 1 } },
@@ -701,40 +767,6 @@ export class TripsService {
     });
   }
   // ------------------------------------------------------------- helpers
-  /** Expires holds and applies due quota releases on trips that need it. */
-  private async settleTrips(
-    trips: {
-      id: bigint;
-      tenantId: bigint;
-      productTypeId: bigint;
-      serviceLineId: bigint;
-      resourceId: bigint | null;
-      offeringSnapshot: Prisma.JsonValue | null;
-    }[],
-  ): Promise<void> {
-    if (trips.length === 0) {
-      return;
-    }
-    const stale = await this.ops.hasStaleHolds(trips.map((t) => t.id));
-    const due = await this.db.allocationRule.count({
-      where: {
-        tenantId: { in: [...new Set(trips.map((t) => t.tenantId))] },
-        releaseAt: { lte: new Date() },
-        releaseToPoolId: { not: null },
-      },
-    });
-    if (!stale && due === 0) {
-      return;
-    }
-    for (const trip of trips) {
-      await this.db.$transaction(async (tx) => {
-        await this.ops.lockTrip(tx, trip.id);
-        await this.ops.expireHolds(tx, trip.id);
-        await applyDueReleases(tx, tripContext(trip));
-      });
-    }
-  }
-
   /** Releases every ACTIVE hold of a trip (when it is cancelled). */
   private async cancelActiveHolds(
     tx: Prisma.TransactionClient,

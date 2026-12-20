@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Post,
@@ -11,6 +10,7 @@ import {
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
+import { TenantScope } from '../../catalog/common/tenant-scope.decorator.js';
 import {
   createApiKeySchema,
   listQuerySchema,
@@ -28,7 +28,7 @@ export class ApiKeysController {
   list(
     @Query({ schema: listQuerySchema }) query: ListQuery,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantId?: string,
+    @TenantScope() tenantId?: string,
   ) {
     return this.apiKeys.list(user, query, tenantId);
   }
@@ -39,7 +39,7 @@ export class ApiKeysController {
   create(
     @Body({ schema: createApiKeySchema }) dto: CreateApiKeyDto,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantId?: string,
+    @TenantScope() tenantId?: string,
   ) {
     return this.apiKeys.create(user, dto, tenantId);
   }

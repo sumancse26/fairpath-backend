@@ -4,6 +4,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Prisma } from '../../../generated/prisma/client.js';
+import { PRE_DEPARTURE_STATUSES } from '../trips/trip-status.js';
 
 export interface MoveUnitsParams {
   tenantId: bigint;
@@ -42,14 +43,22 @@ export async function moveUnitsInTx(
   if (!trip) {
     throw new NotFoundException(`Trip ${p.tripId} not found`);
   }
-  if (trip.status.code === 'COMPLETED' || trip.status.code === 'CANCELLED') {
-    throw new ConflictException(`Trip is ${trip.status.code}`);
+  if (!PRE_DEPARTURE_STATUSES.has(trip.status.code)) {
+    throw new ConflictException(
+      `Trip is ${trip.status.code}; seats can only move before departure`,
+    );
   }
 
   const wanted = [...new Set(p.unitIds)];
   const units = await tx.tripUnit.findMany({
     where: { id: { in: wanted }, tripId: p.tripId, tenantId: p.tenantId },
-    select: { id: true, poolId: true, status: { select: { code: true } } },
+    select: {
+      id: true,
+      poolId: true,
+      heldQty: true,
+      soldQty: true,
+      status: { select: { code: true } },
+    },
     orderBy: { id: 'asc' },
   });
   if (units.length !== wanted.length) {
@@ -58,10 +67,14 @@ export async function moveUnitsInTx(
       `Trip units not found on this trip: ${wanted.filter((id) => !known.has(id)).join(', ')}`,
     );
   }
-  const notFree = units.filter((u) => u.status.code !== 'AVAILABLE');
+  // A multi-place unit (standing zone, berth) stays AVAILABLE while partly
+  // held or sold; moving it would pull those places out of their pool.
+  const notFree = units.filter(
+    (u) => u.status.code !== 'AVAILABLE' || u.heldQty > 0 || u.soldQty > 0,
+  );
   if (notFree.length > 0) {
     throw new ConflictException(
-      `Only AVAILABLE seats can move; not available: ${notFree.map((u) => u.id).join(', ')}`,
+      `Only AVAILABLE seats with nothing held or sold can move; not available: ${notFree.map((u) => u.id).join(', ')}`,
     );
   }
   const already = units.filter((u) => u.poolId === p.toPoolId);
@@ -73,7 +86,14 @@ export async function moveUnitsInTx(
 
   await tx.tripUnit.updateMany({
     where: { id: { in: units.map((u) => u.id) } },
-    data: { poolId: p.toPoolId, version: { increment: 1 } },
+    // A seat set aside for a branch or agent by a quota stops being theirs
+    // once it moves, as when a timed release moves it.
+    data: {
+      poolId: p.toPoolId,
+      branchId: null,
+      agentId: null,
+      version: { increment: 1 },
+    },
   });
   return tx.allocationEvent.createManyAndReturn({
     data: units.map((u) => ({

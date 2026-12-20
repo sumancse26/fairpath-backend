@@ -59,6 +59,19 @@ export class TripSupportService {
     return poolId === undefined ? {} : { poolId: BigInt(poolId) };
   }
 
+  /**
+   * Seats the caller could actually hold (same rules as `POST /holds`): the
+   * pools of their channel, and no seat set aside for another branch.
+   */
+  async holdableFilter(caller: Caller): Promise<Prisma.TripUnitWhereInput> {
+    const pools = await this.ops.visiblePoolIds(caller.channelCode);
+    const branchId = caller.kind === 'staff' ? caller.branchId : null;
+    return {
+      poolId: { in: pools },
+      OR: [{ branchId: null }, ...(branchId !== null ? [{ branchId }] : [])],
+    };
+  }
+
   /** Expires holds and applies due quota releases on trips that need it. */
   async settleTrips(
     trips: {
@@ -79,6 +92,7 @@ export class TripSupportService {
         tenantId: { in: [...new Set(trips.map((t) => t.tenantId))] },
         releaseAt: { lte: new Date() },
         releaseToPoolId: { not: null },
+        allocationMode: { code: 'RELEASE_ON_TIME' },
       },
     });
     if (!stale && due === 0) {
@@ -253,19 +267,29 @@ export class TripSupportService {
         tenantId,
         resourceId,
         id: { not: trip.id },
-        departureDate: trip.departureDate,
+        // Overnight trips can overlap one from the day before or after.
+        ...(trip.departureDate && {
+          departureDate: {
+            gte: new Date(trip.departureDate.getTime() - 86_400_000),
+            lte: new Date(trip.departureDate.getTime() + 86_400_000),
+          },
+        }),
         status: { code: { notIn: ['CANCELLED', 'COMPLETED'] } },
       },
       select: {
         id: true,
         tripCode: true,
+        departureDate: true,
         tripStops: { select: { scheduledArr: true, scheduledDep: true } },
       },
     });
     for (const other of others) {
       const o = stopSpan(other.tripStops);
+      // Without times on both sides, only the same date counts as a clash.
       const overlaps =
-        !span || !o || (span.start < o.end && o.start < span.end);
+        span && o
+          ? span.start < o.end && o.start < span.end
+          : other.departureDate?.getTime() === trip.departureDate?.getTime();
       if (overlaps) {
         throw new ConflictException(
           `Resource ${resourceId} is already on trip ${other.tripCode} at that time`,

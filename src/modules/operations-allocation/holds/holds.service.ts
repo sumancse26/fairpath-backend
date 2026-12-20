@@ -165,7 +165,13 @@ export class HoldsService {
           where: { tenantId_key: { tenantId, key: storeKey } },
         });
         if (saved && (!saved.expiresAt || saved.expiresAt > new Date())) {
-          return saved.responseBody as unknown as HoldResult;
+          const replay = saved.responseBody as unknown as HoldResult;
+          if (!sameHoldRequest(replay, dto.trip_id, unitIds)) {
+            throw new UnprocessableEntityException(
+              'This Idempotency-Key was already used for a different hold request',
+            );
+          }
+          return replay;
         }
 
         await this.ops.lockTrip(tx, tripId);
@@ -213,6 +219,11 @@ export class HoldsService {
         });
         const first = stops[0];
         const last = stops[stops.length - 1];
+        if (first?.scheduledDep && first.scheduledDep.getTime() <= Date.now()) {
+          throw new ConflictException(
+            'The trip has already departed; its seats can no longer be held',
+          );
+        }
 
         const now = new Date();
         const hold = await tx.hold.create({
@@ -401,6 +412,23 @@ export class HoldsService {
     }
     return profile.id;
   }
+}
+
+/** Whether a saved hold response answers this same trip and set of seats. */
+export function sameHoldRequest(
+  saved: HoldResult,
+  tripId: number,
+  unitIds: bigint[],
+): boolean {
+  const savedUnits = saved.items
+    .map((i) => i.trip_unit_id)
+    .sort((a, b) => a - b);
+  const wanted = [...new Set(unitIds.map(Number))].sort((a, b) => a - b);
+  return (
+    saved.hold.trip_id === tripId &&
+    savedUnits.length === wanted.length &&
+    savedUnits.every((id, i) => id === wanted[i])
+  );
 }
 
 export interface HoldResult {

@@ -84,6 +84,30 @@ export class SwapService {
     return this.db.$transaction(
       async (tx) => {
         await this.ops.lockTrip(tx, tripId);
+        // Two swaps must not both claim the same vehicle, and the trip may
+        // have changed since it was read above: check again under the locks.
+        await this.ops.lock(tx, `resource:${tenantId}:${newResourceId}`);
+        const locked = await tx.trip.findUniqueOrThrow({
+          where: { id: tripId },
+          select: {
+            id: true,
+            resourceId: true,
+            departureDate: true,
+            status: { select: { code: true } },
+            tripStops: { select: { scheduledArr: true, scheduledDep: true } },
+          },
+        });
+        if (!PRE_DEPARTURE_STATUSES.has(locked.status.code)) {
+          throw new ConflictException(
+            `Trip is ${locked.status.code}; the vehicle can only be swapped before departure`,
+          );
+        }
+        if (locked.resourceId === newResourceId) {
+          throw new UnprocessableEntityException(
+            'The trip already uses this resource',
+          );
+        }
+        await this.support.assertResourceFree(locked, newResourceId, tenantId);
         await this.ops.expireHolds(tx, tripId);
 
         const oldUnits = await tx.tripUnit.findMany({
@@ -152,7 +176,10 @@ export class SwapService {
               unitTypeId: k.draft.unitTypeId,
               capacity: k.draft.capacity,
               statusId: statusIds[status],
-              attributes: k.draft.attributes as Prisma.InputJsonValue,
+              attributes: {
+                ...k.draft.attributes,
+                cell_id: Number(k.draft.cellId),
+              } as Prisma.InputJsonValue,
               version: { increment: 1 },
             },
           });
@@ -199,9 +226,7 @@ export class SwapService {
           actorId,
           changeType: 'RESOURCE_SWAP',
           oldValue:
-            current.resourceId === null
-              ? null
-              : `resource ${current.resourceId}`,
+            locked.resourceId === null ? null : `resource ${locked.resourceId}`,
           newValue: `resource ${newResourceId}${dto.reason ? `: ${dto.reason}` : ''}`,
         });
         await this.ops.writeOutbox(tx, {
@@ -211,7 +236,7 @@ export class SwapService {
             trip_id: Number(tripId),
             trip_code: current.tripCode,
             old_resource_id:
-              current.resourceId === null ? null : Number(current.resourceId),
+              locked.resourceId === null ? null : Number(locked.resourceId),
             new_resource_id: Number(newResourceId),
             reason: dto.reason ?? null,
           },
@@ -225,7 +250,7 @@ export class SwapService {
           diff: {
             resource: {
               from:
-                current.resourceId === null ? null : Number(current.resourceId),
+                locked.resourceId === null ? null : Number(locked.resourceId),
               to: Number(newResourceId),
             },
             kept: plan.keep.length,
