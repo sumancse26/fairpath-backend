@@ -17,7 +17,8 @@ export const createStaffUserSchema = z.object({
     .regex(/\d/, 'Password needs a digit'),
   phone: z.string().min(11, 'Phone is required'),
   full_name: z.string().min(3, 'Name is required'),
-  tenant_id: z.number().min(1, 'Tenant is required'),
+  // Optional for platform super admins (platform-level user); required for everyone else (enforced in the service).
+  tenant_id: z.number().min(1, 'Tenant is required').nullable().optional(),
   role_id: z.coerce.number().int().min(1, 'Role ID is required'),
   branch_id: z.coerce.number().int().positive().nullable().optional(),
   status: z.number().default(15),

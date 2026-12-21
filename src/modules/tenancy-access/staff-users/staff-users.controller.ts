@@ -10,6 +10,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import { Cookie } from '../../../common/decorators/cookie.decorator.js';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator.js';
 import { ResponseMessage } from '../../../common/decorators/response-message.decorator.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
@@ -48,8 +49,13 @@ export class StaffUsersController {
   async createStaffUser(
     @Body({ schema: createStaffUserSchema }) payload: CreateStaffUserSchema,
     @CurrentUser() user: AuthUser,
+    @Cookie('tenant_id') cookieTenantId?: string,
   ) {
-    return this.staffUsersService.createStaffUser(payload, user.id);
+    return this.staffUsersService.createStaffUser(
+      payload,
+      user,
+      cookieTenantId,
+    );
   }
 
   @Get('roles')

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -22,6 +23,7 @@ const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
 const PLATFORM_SUPER_ADMIN_ROLE_ID = 1n;
 const PLATFORM_SUPER_ADMIN_ROLE_NAME = 'platform super admin';
 const TENANT_ADMIN_ROLE_NAME = 'tenant admin';
+const STAFF_MANAGE_PERMISSION = 'staff.manage';
 const ACTIVE_STATUS_CODE = 'ACTIVE';
 const STAFF_STATUS_LOOKUP_CODE = 'STAFF_STATUS';
 const PASSWORD_SALT_ROUNDS = 10;
@@ -131,35 +133,58 @@ export class StaffUsersService {
 
   /** Whether POST /staff-users would accept this user for their own tenant (drives the Add button). */
   private async canCreateStaff(user: AuthUser): Promise<boolean> {
-    if (!user.tenantId) {
-      return false;
-    }
     try {
+      // Platform super admins need no tenant; the check passes with null.
       await this.assertCanManageTenantStaff(
         BigInt(user.id),
-        BigInt(user.tenantId),
+        user.tenantId ? BigInt(user.tenantId) : null,
+        undefined,
+        STAFF_MANAGE_PERMISSION,
       );
       return true;
     } catch (error) {
-      if (error instanceof ForbiddenException) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException
+      ) {
         return false;
       }
       throw error;
     }
   }
 
-  async createStaffUser(payload: CreateStaffUserSchema, creatorId: string) {
-    if (!creatorId) {
+  async createStaffUser(
+    payload: CreateStaffUserSchema,
+    user: AuthUser,
+    cookieTenantId?: string,
+  ) {
+    if (!user?.id) {
       throw new UnauthorizedException('Authentication required');
     }
+    const creatorId = user.id;
 
-    const tenantId = BigInt(payload.tenant_id);
+    const tenantId = this.resolveCreateTenantId(payload, user, cookieTenantId);
     const { isPlatformSuperAdmin } = await this.assertCanManageTenantStaff(
       BigInt(creatorId),
       tenantId,
+      undefined,
+      STAFF_MANAGE_PERMISSION,
     );
 
-    await this.assertTenantExists(tenantId, payload.tenant_id);
+    // Only a platform super admin may create a user without a tenant.
+    if (tenantId !== null) {
+      await this.assertTenantExists(tenantId, Number(tenantId));
+    } else {
+      if (payload.branch_id !== undefined && payload.branch_id !== null) {
+        throw new BadRequestException('A branch requires a tenant');
+      }
+      // A user with no tenant is platform staff, so only the platform role fits.
+      if (BigInt(payload.role_id) !== PLATFORM_SUPER_ADMIN_ROLE_ID) {
+        throw new BadRequestException(
+          'A user without a tenant must have the platform super admin role',
+        );
+      }
+    }
 
     const email = payload.email.trim().toLowerCase();
     await this.assertEmailAvailable(email);
@@ -532,20 +557,64 @@ export class StaffUsersService {
   }
 
   /**
+   * Super admins name the tenant in the payload (none = platform-level user).
+   * Everyone else acts on their own tenant, taken from the tenant_id cookie
+   * (or their membership when no cookie is sent); a payload or cookie naming
+   * another tenant is refused.
+   */
+  private resolveCreateTenantId(
+    payload: CreateStaffUserSchema,
+    user: AuthUser,
+    cookieTenantId?: string,
+  ): bigint | null {
+    if (user.isSuperAdmin) {
+      return payload.tenant_id != null ? BigInt(payload.tenant_id) : null;
+    }
+    if (!user.tenantId) {
+      throw new ForbiddenException('User is not assigned to a tenant');
+    }
+    const own = BigInt(user.tenantId);
+    const cookie = cookieTenantId?.trim();
+    if (cookie && !/^\d+$/.test(cookie)) {
+      throw new BadRequestException('Invalid tenant_id cookie');
+    }
+    const requested = [cookie ? BigInt(cookie) : undefined, payload.tenant_id]
+      .filter((v) => v !== undefined && v !== null)
+      .map((v) => BigInt(v as string | number | bigint));
+    if (requested.some((id) => id !== own)) {
+      throw new ForbiddenException(
+        'You cannot create staff for another tenant',
+      );
+    }
+    return own;
+  }
+
+  /**
    * The creator must be an active platform super admin, or an active tenant
    * admin of the target tenant.
    */
   private async assertCanManageTenantStaff(
     creatorId: bigint,
-    tenantId: bigint,
+    tenantId: bigint | null,
     deniedMessage = 'Only a tenant admin can create staff for that tenant',
+    /** A tenant user holding this permission on their role also passes. */
+    permission?: string,
   ): Promise<{ isPlatformSuperAdmin: boolean }> {
     const creator = await this.db.staffUser.findUnique({
       where: { id: creatorId },
       include: {
         memberships: {
           include: {
-            role: { select: { name: true, isSystem: true, tenantId: true } },
+            role: {
+              select: {
+                name: true,
+                isSystem: true,
+                tenantId: true,
+                rolePermissions: {
+                  select: { permission: { select: { code: true } } },
+                },
+              },
+            },
             status: { select: { code: true } },
           },
         },
@@ -566,12 +635,22 @@ export class StaffUsersService {
         membership.role.tenantId === null &&
         membership.role.name.toLowerCase() === PLATFORM_SUPER_ADMIN_ROLE_NAME,
     );
-    const isTenantAdmin = activeMemberships.some(
-      (membership) =>
-        membership.tenantId === tenantId &&
-        membership.role.name.toLowerCase() === TENANT_ADMIN_ROLE_NAME,
-    );
+    const isTenantAdmin =
+      tenantId !== null &&
+      activeMemberships.some(
+        (membership) =>
+          membership.tenantId === tenantId &&
+          (membership.role.name.trim().toLowerCase() ===
+            TENANT_ADMIN_ROLE_NAME ||
+            (permission !== undefined &&
+              membership.role.rolePermissions.some(
+                (rp) => rp.permission.code === permission,
+              ))),
+      );
 
+    if (!isPlatformSuperAdmin && tenantId === null) {
+      throw new BadRequestException('Tenant is required');
+    }
     if (!isPlatformSuperAdmin && !isTenantAdmin) {
       throw new ForbiddenException(deniedMessage);
     }
@@ -614,7 +693,7 @@ export class StaffUsersService {
 
   private async resolveAssignableRoleId(
     requestedRoleId: number,
-    tenantId: bigint,
+    tenantId: bigint | null,
     isPlatformSuperAdmin: boolean,
   ): Promise<bigint> {
     const role = await this.db.role.findUnique({
@@ -637,9 +716,13 @@ export class StaffUsersService {
 
   private async resolveBranchId(
     requestedBranchId: number | null | undefined,
-    tenantId: bigint,
+    tenantId: bigint | null,
   ): Promise<bigint | null> {
-    if (requestedBranchId === undefined || requestedBranchId === null) {
+    if (
+      requestedBranchId === undefined ||
+      requestedBranchId === null ||
+      tenantId === null
+    ) {
       return null;
     }
 

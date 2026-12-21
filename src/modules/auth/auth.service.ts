@@ -19,6 +19,8 @@ import type {
 
 const ACTIVE_STAFF_STATUS_ID = 15n;
 const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
+/** The seeded system role `platform super admin`. */
+const PLATFORM_SUPER_ADMIN_ROLE_ID = 1n;
 
 /**
  * How long a request may reuse the user loaded by an earlier request. Every
@@ -243,8 +245,11 @@ export class AuthService {
       fullName: user.fullName,
       phone: user.phone,
       status: user.statusId.toString(),
-      // A membership without a tenant is a platform-level one.
-      isSuperAdmin: user.memberships.some((m) => m.tenantId === null),
+      // Platform-level means a tenant-less membership AND the platform super
+      // admin role; a tenant-less membership alone grants nothing.
+      isSuperAdmin: user.memberships.some(
+        (m) => m.tenantId === null && m.roleId === PLATFORM_SUPER_ADMIN_ROLE_ID,
+      ),
       roleId: primary?.roleId?.toString() ?? null,
       roleName: primary?.role?.name ?? null,
       tenantId:
