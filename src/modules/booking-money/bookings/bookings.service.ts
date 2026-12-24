@@ -175,14 +175,26 @@ export class BookingsService {
     const [rows, total] = await Promise.all([
       this.db.booking.findMany({
         where,
-        select: BOOKING_SELECT,
+        select: {
+          ...BOOKING_SELECT,
+          bookingItems: {
+            select: { tickets: { select: { ticketNo: true } } },
+            orderBy: { id: 'asc' },
+          },
+        },
         orderBy: [{ [field]: dir }, { id: 'asc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
       this.db.booking.count({ where }),
     ]);
-    return paginated(rows.map(toBooking), total, page, limit);
+    const data = rows.map((row) => ({
+      ...toBooking(row),
+      ticket_nos: row.bookingItems.flatMap((item) =>
+        item.tickets.map((ticket) => ticket.ticketNo),
+      ),
+    }));
+    return paginated(data, total, page, limit);
   }
 
   /** One booking with its travelers, items, tickets and payments. */

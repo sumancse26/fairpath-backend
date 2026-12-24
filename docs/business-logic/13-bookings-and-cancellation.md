@@ -32,7 +32,7 @@ Turns an **ACTIVE hold** into a booking.
 
 > **Purpose:** Let customers see their bookings and staff support them.
 
-`GET /bookings` — a customer sees only their own; staff see their tenant's. `GET /bookings/:id` includes travelers, items, tickets and payments.
+`GET /bookings` — a customer sees only their own; staff see their tenant's. Each listed booking carries `ticket_nos`, empty until payment issues the tickets. `GET /bookings/:id` includes travelers, items, tickets and payments.
 
 ## Cancel (`POST /bookings/:id/cancel`)
 
