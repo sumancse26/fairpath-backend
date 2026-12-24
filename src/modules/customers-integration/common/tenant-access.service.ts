@@ -32,6 +32,31 @@ export class TenantAccessService {
     tenantHeader: string | undefined,
     required: boolean,
   ): Promise<bigint | undefined> {
+    const tenantId = await this.resolveTenant(user, tenantHeader, required);
+    if (user!.isSuperAdmin) {
+      return tenantId;
+    }
+
+    const granted = await hasPermission(
+      this.db,
+      { userId: user!.id, roleId: user!.roleId, tenantId: tenantId! },
+      permission,
+    );
+    if (!granted) {
+      throw new ForbiddenException(`Missing permission: ${permission}`);
+    }
+    return tenantId;
+  }
+
+  /**
+   * The tenant scoping alone, for endpoints that check permissions per section.
+   * `undefined` only for a super admin who named no tenant.
+   */
+  async resolveTenant(
+    user: AuthUser | undefined,
+    tenantHeader: string | undefined,
+    required: boolean,
+  ): Promise<bigint | undefined> {
     if (!user?.id) {
       throw new UnauthorizedException('Authentication required');
     }
@@ -56,15 +81,6 @@ export class TenantAccessService {
     const own = BigInt(user.tenantId);
     if (requested !== undefined && requested !== own) {
       throw new ForbiddenException('You cannot act on another tenant');
-    }
-
-    const granted = await hasPermission(
-      this.db,
-      { userId: user.id, roleId: user.roleId, tenantId: own },
-      permission,
-    );
-    if (!granted) {
-      throw new ForbiddenException(`Missing permission: ${permission}`);
     }
     return own;
   }

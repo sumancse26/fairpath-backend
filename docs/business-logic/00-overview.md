@@ -24,6 +24,7 @@ This folder describes the business rules of each feature as the code enforces th
 | 16 | [16-settlements-and-ledger.md](16-settlements-and-ledger.md) | Ledger, settlements, commission | Record all money and pay operators correctly |
 | 17 | [17-supplier-integration.md](17-supplier-integration.md) | Supplier connections and external mappings | Sell seats from outside suppliers |
 | 18 | [18-crew-management.md](18-crew-management.md) | Crew, documents, leave, trip roster | Staff every trip with qualified, rested crew |
+| 19 | [19-dashboard.md](19-dashboard.md) | Console home figures | Show each person the day’s numbers they may see |
 | — | [../USER_MANUAL.md](../USER_MANUAL.md) | How to run the platform day to day |
 
 ## Cross-cutting rules (apply everywhere)
