@@ -1471,6 +1471,7 @@ const PERMISSIONS: [string, string][] = [
   ['supplier.manage', 'Manage supplier connections and external mappings'],
   ['crew.read', 'View crew and rosters'],
   ['crew.manage', 'Manage crew, documents, leave and duty assignments'],
+  ['crew.leave.approve', 'Approve or reject crew leave'],
 ];
 
 const ALL = PERMISSIONS.map(([c]) => c);
@@ -1530,6 +1531,10 @@ const ROLES: { name: string; perms: string[] }[] = [
       'report.view',
       'booking.read',
     ],
+  },
+  {
+    name: 'HR Officer',
+    perms: ['crew.read', 'crew.manage', 'crew.leave.approve'],
   },
   {
     name: 'Boarding Supervisor',

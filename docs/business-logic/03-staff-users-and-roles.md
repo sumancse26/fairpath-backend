@@ -32,6 +32,7 @@ Seeded system roles (shared by every tenant, cannot be edited or deleted):
 | Counter Staff | Search/hold seats, create & cancel bookings, take payments, issue tickets, request refunds, view customers |
 | Finance Officer | Payments, refunds (request/approve), ledger, settlements, promos, approvals (request/review), reports |
 | Boarding Supervisor | View trips and bookings, board passengers, mark no-shows, view crew |
+| HR Officer | View and manage crew, documents, leave and rosters; approve leave |
 
 **Custom roles** (`/staff-users/roles`)
 - A tenant can create its own roles. New roles start **empty** unless permissions or menu features are given.
@@ -47,7 +48,7 @@ Tenancy & access: `staff.manage`, `role.manage`, `branch.manage`, `agent.manage`
 Catalog: `catalog.read`, `catalog.manage`, `layout.publish`, `rule.manage`, `fare.manage`.
 Operations: `trip.read`, `trip.manage`, `trip.change`, `allocation.manage`, `hold.create`, `hold.release`.
 Booking & money: `booking.read`, `booking.create`, `booking.cancel`, `booking.board`, `payment.capture`, `payment.read`, `ticket.issue`, `ticket.void`, `refund.request`, `refund.approve`, `promo.manage`, `ledger.read`, `settlement.manage`, `report.view`.
-Customers: `customer.read`, `customer.manage`. Supplier: `supplier.manage`. Crew: `crew.read`, `crew.manage`.
+Customers: `customer.read`, `customer.manage`. Supplier: `supplier.manage`. Crew: `crew.read`, `crew.manage`, `crew.leave.approve`.
 Platform: `platform.tenant.manage`, `platform.plan.manage`, `platform.config.manage`.
 
 ## Feature access

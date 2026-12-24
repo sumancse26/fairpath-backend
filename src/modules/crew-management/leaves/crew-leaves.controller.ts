@@ -47,4 +47,28 @@ export class CrewLeavesController {
   ) {
     return this.leaves.create(user, id, dto, tenantId);
   }
+
+  @Post(':leaveId/approve')
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Leave approved')
+  approve(
+    @Param('id', { schema: idPathSchema }) id: number,
+    @Param('leaveId', { schema: idPathSchema }) leaveId: number,
+    @CurrentUser() user: AuthUser,
+    @TenantScope() tenantId?: string,
+  ) {
+    return this.leaves.decide(user, id, leaveId, 'APPROVED', tenantId);
+  }
+
+  @Post(':leaveId/reject')
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Leave rejected')
+  reject(
+    @Param('id', { schema: idPathSchema }) id: number,
+    @Param('leaveId', { schema: idPathSchema }) leaveId: number,
+    @CurrentUser() user: AuthUser,
+    @TenantScope() tenantId?: string,
+  ) {
+    return this.leaves.decide(user, id, leaveId, 'REJECTED', tenantId);
+  }
 }

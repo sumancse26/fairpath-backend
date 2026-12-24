@@ -15,7 +15,8 @@ import { TripCrewService } from './roster/trip-crew.service.js';
 
 /**
  * Cluster H: crew records, statutory documents, leave and trip duty rosters.
- * Staff only (`crew.read` to view, `crew.manage` to change).
+ * Staff only (`crew.read` to view, `crew.manage` to change,
+ * `crew.leave.approve` to approve or reject leave).
  */
 @Module({
   imports: [DatabaseModule],

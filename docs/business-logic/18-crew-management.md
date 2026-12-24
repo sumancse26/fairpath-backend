@@ -33,6 +33,7 @@ Statutory documents: **DRIVING_LICENSE, NID, HEALTH_CERT, TRAINING_CERT** (looku
 - Cannot overlap another pending or approved leave of the same person (`409`).
 - An approved leave cannot cover a trip the person is already rostered on — replace them on that trip first (`409`).
 - Takes the same lock as the roster so a leave and an assignment cannot both slip in.
+- **Approve / reject** (`POST /crew-members/:id/leaves/:leaveId/approve|reject`): pending leave only, needs `crew.leave.approve` (Platform Super Admin, Tenant Admin, HR Officer). Recording a new leave as already approved needs it too. Approval is refused while the person is rostered in those dates. Decisions are audited.
 
 ## Trip roster (`/trips/:id/crew`)
 

@@ -16,6 +16,7 @@ type AuditAction =
   | 'ALLOCATE'
   | 'PUBLISH'
   | 'APPROVE'
+  | 'REJECT'
   | 'REFUND';
 
 /** Permission checks and audit writes shared by the Cluster C features. */

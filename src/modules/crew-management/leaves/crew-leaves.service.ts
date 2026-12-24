@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
@@ -10,6 +11,7 @@ import { LookupResolver } from '../../customers-integration/common/lookup-resolv
 import { TenantAccessService } from '../../customers-integration/common/tenant-access.service.js';
 import { paginated } from '../../registries-rules/common/list.js';
 import { RegistryAccessService } from '../../registries-rules/common/registry-access.service.js';
+import { hasPermission } from '../../tenancy-access/feature-access/effective-access.js';
 import {
   CREW_MANAGE,
   CREW_READ,
@@ -23,6 +25,9 @@ import type { CreateLeaveDto, LeaveListQuery } from '../dto/crew.dto.js';
 
 /** Longest single leave, in days. */
 export const MAX_LEAVE_DAYS = 366;
+
+/** Held by admins and HR; `crew.manage` alone cannot grant leave. */
+export const CREW_LEAVE_APPROVE = 'crew.leave.approve';
 
 const SELECT = {
   id: true,
@@ -102,7 +107,16 @@ export class CrewLeavesService {
       }),
       this.db.crewLeave.count({ where }),
     ]);
-    return paginated(rows.map(toLeave), total, page, limit);
+    const result = paginated(rows.map(toLeave), total, page, limit);
+    // Drives the Approve / Reject buttons.
+    const canApprove =
+      user!.isSuperAdmin ||
+      (await hasPermission(
+        this.db,
+        { userId: user!.id, roleId: user!.roleId, tenantId: tenantId! },
+        CREW_LEAVE_APPROVE,
+      ));
+    return { ...result, meta: { ...result.meta, can_approve: canApprove } };
   }
 
   /**
@@ -145,6 +159,15 @@ export class CrewLeavesService {
         'A new leave must be pending or approved',
       );
     }
+    // Recording a leave as approved is approving it.
+    if (statusCode === 'APPROVED') {
+      await this.tenantAccess.resolve(
+        user,
+        CREW_LEAVE_APPROVE,
+        tenantHeader,
+        true,
+      );
+    }
 
     const start = toDate(dto.start_date);
     const end = toDate(dto.end_date);
@@ -175,16 +198,7 @@ export class CrewLeavesService {
       }
 
       if (statusCode === 'APPROVED') {
-        const jobs = (
-          await crewJobs(tx, tenantId, member.id, window, 1)
-        ).filter(
-          (j) => j.dutyCode !== 'COMPLETED' && overlaps(j.window, window),
-        );
-        if (jobs.length > 0) {
-          throw new ConflictException(
-            `Already rostered on ${jobs.map((j) => j.tripCode).join(', ')} during these dates; replace them there first`,
-          );
-        }
+        await this.assertNotRostered(tx, tenantId, member.id, window);
       }
 
       const created = await tx.crewLeave.create({
@@ -209,5 +223,96 @@ export class CrewLeavesService {
       return created;
     });
     return toLeave(row);
+  }
+
+  /**
+   * Approves or rejects a pending leave. Only holders of
+   * `crew.leave.approve` may; an approval cannot cover a trip the person is
+   * rostered on.
+   */
+  async decide(
+    user: AuthUser | undefined,
+    crewId: number,
+    leaveId: number,
+    decision: 'APPROVED' | 'REJECTED',
+    tenantHeader?: string,
+  ) {
+    const scope = await this.tenantAccess.resolve(
+      user,
+      CREW_LEAVE_APPROVE,
+      tenantHeader,
+      false,
+    );
+    const actor = this.access.requireUser(user);
+    const found = await this.db.crewLeave.findFirst({
+      where: {
+        id: BigInt(leaveId),
+        crewMemberId: BigInt(crewId),
+        ...(scope !== undefined && { tenantId: scope }),
+      },
+      select: SELECT,
+    });
+    if (!found) {
+      throw new NotFoundException(`Leave ${leaveId} not found`);
+    }
+    const { tenantId, crewMemberId } = found;
+    if (decision === 'APPROVED') {
+      const member = await this.crew.crewOrThrow(tenantId, crewId);
+      this.crew.assertNotTerminated(member.status);
+    }
+    const [pendingId, statusId] = await Promise.all([
+      this.crew.requireId('LEAVE_STATUS', 'PENDING'),
+      this.crew.requireId('LEAVE_STATUS', decision),
+    ]);
+
+    const row = await this.db.$transaction(async (tx) => {
+      await this.crew.lock(tx, `crew:${tenantId}:${crewMemberId}`);
+      if (decision === 'APPROVED' && found.startDate && found.endDate) {
+        await this.assertNotRostered(
+          tx,
+          tenantId,
+          crewMemberId,
+          leaveWindow(found.startDate, found.endDate),
+        );
+      }
+      // Conditional on PENDING, so two decisions cannot both win.
+      const { count } = await tx.crewLeave.updateMany({
+        where: { id: found.id, statusId: pendingId },
+        data: { statusId },
+      });
+      if (count === 0) {
+        throw new ConflictException('Only a pending leave can be decided');
+      }
+      const updated = { ...found, statusId };
+      await this.access.audit(tx, {
+        tenantId,
+        actorId: actor.id,
+        action: decision === 'APPROVED' ? 'APPROVE' : 'REJECT',
+        entity: 'CREW_LEAVE',
+        entityId: found.id,
+        diff: {
+          before: toLeave(found),
+          after: toLeave(updated),
+        } as Prisma.InputJsonValue,
+      });
+      return updated;
+    });
+    return toLeave(row);
+  }
+
+  private async assertNotRostered(
+    tx: Prisma.TransactionClient,
+    tenantId: bigint,
+    crewMemberId: bigint,
+    window: ReturnType<typeof leaveWindow>,
+  ): Promise<void> {
+    const jobs = (await crewJobs(tx, tenantId, crewMemberId, window, 1)).filter(
+      (j) => j.dutyCode !== 'COMPLETED' && overlaps(j.window, window),
+    );
+    if (jobs.length > 0) {
+      throw new ConflictException(
+        `Already rostered on ${jobs.map((j) => j.tripCode).join(', ')} during these dates; replace them there first`,
+      );
+    }
   }
 }
