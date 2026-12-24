@@ -25,6 +25,9 @@ import {
 } from '../dto/catalog.dto.js';
 import { analyzeLayout } from './layout-validation.js';
 
+/** A rejected template can be edited and published again. */
+const EDITABLE = ['DRAFT', 'REJECTED'];
+
 const SORT_FIELDS = {
   id: 'id',
   name: 'name',
@@ -145,7 +148,7 @@ export class LayoutTemplatesService {
   /**
    * Creates the template as DRAFT together with its cells, atomically. With
    * an id set it instead replaces the name and the whole cell grid of that
-   * existing DRAFT template.
+   * existing DRAFT or REJECTED template, which becomes DRAFT.
    */
   async create(
     user: AuthUser | undefined,
@@ -162,7 +165,11 @@ export class LayoutTemplatesService {
     const productTypeId = BigInt(dto.template.product_type_id);
     const offeringId = BigInt(dto.template.offering_id);
 
-    await this.catalog.assertProductType(productTypeId, tenantId);
+    // Same as offerings: the product type must exist and be active, but the
+    // tenant is not required to have it pre-enabled.
+    await this.catalog.assertProductType(productTypeId, tenantId, {
+      requireTenantEnabled: false,
+    });
     await this.catalog.assertOffering(offeringId, tenantId, productTypeId);
     const cellValues = await this.resolveCellValues(dto.cells, productTypeId);
     const { totalCapacity } = analyzeLayout(
@@ -210,9 +217,9 @@ export class LayoutTemplatesService {
               `Layout template ${targetId} not found`,
             );
           }
-          if (current.status.code !== 'DRAFT') {
+          if (!EDITABLE.includes(current.status.code)) {
             throw new ConflictException(
-              `Layout template is ${current.status.code}; only a DRAFT can be updated`,
+              `Layout template is ${current.status.code}; only a DRAFT or REJECTED one can be updated`,
             );
           }
           await tx.layoutCell.deleteMany({ where: { layoutId: existingId } });
@@ -223,6 +230,7 @@ export class LayoutTemplatesService {
               offeringId,
               name: dto.template.name,
               totalCapacity,
+              statusId: draftId,
             },
             select: SELECT,
           });
@@ -278,9 +286,9 @@ export class LayoutTemplatesService {
   }
 
   /**
-   * Publishes a DRAFT template. With MAKER_CHECKER on the tenant's plan this
+   * Publishes a DRAFT or REJECTED template. With MAKER_CHECKER on the tenant's plan this
    * only raises a LAYOUT_PUBLISH approval request (the template turns
-   * PUBLISHED when a checker approves it); otherwise it publishes at once.
+   * PUBLISHED or REJECTED when a checker decides); otherwise it publishes at once.
    */
   async publish(user: AuthUser | undefined, id: number, tenantHeader?: string) {
     const tenantId = (await this.tenantAccess.resolve(
@@ -292,11 +300,10 @@ export class LayoutTemplatesService {
     const actorId = this.access.requireUser(user).id;
     const layoutId = BigInt(id);
 
-    const publishedId = await this.lookups.idOf(
-      'LAYOUT_STATUS',
-      'PUBLISHED',
-      'status',
-    );
+    const [draftId, publishedId] = await Promise.all([
+      this.lookups.idOf('LAYOUT_STATUS', 'DRAFT', 'status'),
+      this.lookups.idOf('LAYOUT_STATUS', 'PUBLISHED', 'status'),
+    ]);
     const useApproval = await this.catalog.makerCheckerEnabled(tenantId);
     const [actionTypeId, pendingId] = useApproval
       ? await Promise.all([
@@ -318,9 +325,9 @@ export class LayoutTemplatesService {
       if (!layout) {
         throw new NotFoundException(`Layout template ${id} not found`);
       }
-      if (layout.status.code !== 'DRAFT') {
+      if (!EDITABLE.includes(layout.status.code)) {
         throw new ConflictException(
-          `Layout template is ${layout.status.code}; only a DRAFT can be published`,
+          `Layout template is ${layout.status.code}; only a DRAFT or REJECTED one can be published`,
         );
       }
       const cellCount = await tx.layoutCell.count({ where: { layoutId } });
@@ -363,8 +370,17 @@ export class LayoutTemplatesService {
             },
           });
         }
+        // Waiting for a checker again: approval only publishes a DRAFT.
+        const waiting =
+          layout.status.code === 'REJECTED'
+            ? await tx.layoutTemplate.update({
+                where: { id: layoutId },
+                data: { statusId: draftId },
+                select: SELECT,
+              })
+            : layout;
         return {
-          ...toLayout(layout),
+          ...toLayout(waiting),
           approval_request_id: Number(request.id),
           approval_status: 'PENDING',
         };
@@ -381,7 +397,7 @@ export class LayoutTemplatesService {
         action: 'UPDATE',
         entity: 'LAYOUT_TEMPLATE',
         entityId: layoutId,
-        diff: { status: { from: 'DRAFT', to: 'PUBLISHED' } },
+        diff: { status: { from: layout.status.code, to: 'PUBLISHED' } },
       });
       return toLayout(published);
     });

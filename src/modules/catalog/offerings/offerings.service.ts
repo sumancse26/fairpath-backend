@@ -53,7 +53,7 @@ export class OfferingsService {
     private readonly catalog: CatalogAccessService,
   ) {}
 
-  /** The caller's tenant offerings plus platform presets (tenant_id null). */
+  /** The caller's tenant offerings only; a super admin with no tenant sees all. */
   async list(
     user: AuthUser | undefined,
     query: OfferingListQuery,
@@ -71,7 +71,7 @@ export class OfferingsService {
       dir: 'asc',
     });
     const where: Prisma.OfferingWhereInput = {
-      ...(tenantId !== undefined && { OR: [{ tenantId }, { tenantId: null }] }),
+      ...(tenantId !== undefined && { tenantId }),
       ...(query.product_type_id !== undefined && {
         productTypeId: BigInt(query.product_type_id),
       }),
@@ -122,7 +122,11 @@ export class OfferingsService {
     const actorId = this.access.requireUser(user).id;
     const productTypeId = BigInt(dto.product_type_id);
 
-    await this.catalog.assertProductType(productTypeId, tenantId);
+    // An offering only needs an existing, active product type; tenants are not
+    // required to have it pre-enabled (no API manages tenant_product_type).
+    await this.catalog.assertProductType(productTypeId, tenantId, {
+      requireTenantEnabled: false,
+    });
     const selectionModeId = await this.lookups.assertId(
       'SELECTION_MODE',
       BigInt(dto.selection_mode_id),

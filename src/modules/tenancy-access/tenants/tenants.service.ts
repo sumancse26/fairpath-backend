@@ -65,8 +65,36 @@ export class TenantsService {
       ),
     ]);
 
+    const productTypeIds = [
+      ...new Set([payload.tenant_product_type_id ?? []].flat()),
+    ].map((n) => BigInt(n));
+    if (productTypeIds.length > 0) {
+      const found = await this.db.productType.count({
+        where: { id: { in: productTypeIds }, isActive: true },
+      });
+      if (found !== productTypeIds.length) {
+        throw new BadRequestException(
+          'tenant_product_type_id has an invalid or inactive product type',
+        );
+      }
+    }
+
+    // Tenant and its product types are saved together, so a tenant never
+    // exists without the product types it was created with.
     const tenant = await this.db.tenant.create({
-      data: { planId: plan.id, name, domain, statusId, paymentModelId },
+      data: {
+        planId: plan.id,
+        name,
+        domain,
+        statusId,
+        paymentModelId,
+        tenantProductTypes: {
+          create: productTypeIds.map((productTypeId) => ({
+            productTypeId,
+            isActive: true,
+          })),
+        },
+      },
     });
 
     return this.toTenantSummary(tenant);
@@ -118,6 +146,10 @@ export class TenantsService {
           plan: { select: { code: true, name: true } },
           status: { select: { code: true } },
           paymentModel: { select: { code: true } },
+          tenantProductTypes: {
+            where: { isActive: true },
+            select: { productTypeId: true },
+          },
         },
       }),
     ]);
@@ -137,6 +169,9 @@ export class TenantsService {
         created_at: t.createdAt.toISOString(),
         updated_at: t.updatedAt.toISOString(),
         version: t.version,
+        product_type_ids: t.tenantProductTypes.map((p) =>
+          Number(p.productTypeId),
+        ),
       })),
       meta: this.buildMeta(total, page, limit),
     };
@@ -183,24 +218,64 @@ export class TenantsService {
       ),
     ]);
 
-    // The version in the filter makes the check-and-save atomic: a save that slipped in since
-    // our read leaves nothing to update.
-    const { count } = await this.db.tenant.updateMany({
-      where: { id: tenantId, version: current.version },
-      data: {
-        planId: plan.id,
-        name,
-        domain,
-        statusId,
-        paymentModelId,
-        version: { increment: 1 },
-      },
-    });
-    if (count === 0) {
-      throw new ConflictException(
-        'This tenant was changed by someone else. Reload and try again.',
-      );
+    const productTypeIds =
+      payload.tenant_product_type_id === undefined
+        ? undefined
+        : [...new Set([payload.tenant_product_type_id].flat())].map((n) =>
+            BigInt(n),
+          );
+    if (productTypeIds?.length) {
+      // A type the tenant already has stays valid even if since deactivated,
+      // so resending the current selection never fails.
+      const found = await this.db.productType.count({
+        where: {
+          id: { in: productTypeIds },
+          OR: [
+            { isActive: true },
+            { tenantProductTypes: { some: { tenantId, isActive: true } } },
+          ],
+        },
+      });
+      if (found !== productTypeIds.length) {
+        throw new BadRequestException(
+          'tenant_product_type_id has an invalid or inactive product type',
+        );
+      }
     }
+
+    // The version in the filter makes the check-and-save atomic: a save that slipped in since
+    // our read leaves nothing to update. Product types change only if that save wins.
+    await this.db.$transaction(async (tx) => {
+      const { count } = await tx.tenant.updateMany({
+        where: { id: tenantId, version: current.version },
+        data: {
+          planId: plan.id,
+          name,
+          domain,
+          statusId,
+          paymentModelId,
+          version: { increment: 1 },
+        },
+      });
+      if (count === 0) {
+        throw new ConflictException(
+          'This tenant was changed by someone else. Reload and try again.',
+        );
+      }
+      if (productTypeIds === undefined) return;
+
+      await tx.tenantProductType.updateMany({
+        where: { tenantId, productTypeId: { notIn: productTypeIds } },
+        data: { isActive: false },
+      });
+      for (const productTypeId of productTypeIds) {
+        await tx.tenantProductType.upsert({
+          where: { tenantId_productTypeId: { tenantId, productTypeId } },
+          create: { tenantId, productTypeId, isActive: true },
+          update: { isActive: true },
+        });
+      }
+    });
 
     const tenant = await this.db.tenant.findUniqueOrThrow({
       where: { id: tenantId },
@@ -241,6 +316,11 @@ export class TenantsService {
         plan: { select: { code: true, name: true } },
         status: { select: { code: true } },
         paymentModel: { select: { code: true } },
+        tenantProductTypes: {
+          where: { isActive: true },
+          select: { productTypeId: true },
+          orderBy: { productTypeId: 'asc' },
+        },
       },
     });
     if (!tenant) {
@@ -259,6 +339,9 @@ export class TenantsService {
       payment_model: tenant.paymentModel.code,
       domain: tenant.domain,
       version: tenant.version,
+      tenant_product_type_id: tenant.tenantProductTypes.map((t) =>
+        Number(t.productTypeId),
+      ),
     };
   }
 

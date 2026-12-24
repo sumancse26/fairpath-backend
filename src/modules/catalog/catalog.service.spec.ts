@@ -126,6 +126,70 @@ describe('LayoutTemplatesService.publish', () => {
     expect(result.approval_request_id).toBe(55);
   });
 
+  it('returns a REJECTED layout to DRAFT when published for approval again', async () => {
+    const svc = build(
+      makeCatalog({ makerCheckerEnabled: vi.fn().mockResolvedValue(true) }),
+    );
+    tx.layoutTemplate.findFirst.mockResolvedValue({
+      ...layoutRow,
+      status: { code: 'REJECTED' },
+    });
+    tx.layoutTemplate.update.mockResolvedValue(layoutRow);
+    const result: any = await svc.publish(user, 9);
+    expect(tx.layoutTemplate.update).toHaveBeenCalled();
+    expect(tx.approvalRequest.create).toHaveBeenCalled();
+    expect(result).toMatchObject({
+      status: 'DRAFT',
+      approval_status: 'PENDING',
+    });
+  });
+
+  it('turns a REJECTED layout back into a DRAFT when edited', async () => {
+    const svc = build();
+    db.lookupDtl = {
+      findMany: vi.fn().mockResolvedValue([
+        { id: 1n, code: 'SEAT', lookupMst: { code: 'CELL_TYPE' } },
+        { id: 2n, code: 'STANDARD', lookupMst: { code: 'UNIT_TYPE' } },
+        { id: 3n, code: 'WINDOW', lookupMst: { code: 'POSITION' } },
+      ]),
+    };
+    tx.layoutTemplate.findFirst.mockResolvedValue({
+      ...layoutRow,
+      status: { code: 'REJECTED' },
+    });
+    tx.layoutTemplate.update.mockResolvedValue(layoutRow);
+    tx.layoutCell.deleteMany = vi.fn();
+    tx.layoutCell.create = vi.fn().mockResolvedValue({
+      id: 1n,
+      flagIds: [],
+      cellType: { code: 'SEAT' },
+      unitType: { code: 'STANDARD' },
+      position: { code: 'WINDOW' },
+      priceTier: { code: 'STANDARD' },
+      sellMode: { code: 'WHOLE_ONLY' },
+    });
+    await svc.create(user, {
+      template: { id: 9, product_type_id: 1, offering_id: 5, name: 'L' },
+      cells: [
+        {
+          row_index: 0,
+          col_index: 0,
+          cell_type_id: 1,
+          unit_type_id: 2,
+          position_id: 3,
+          label: 'A1',
+          capacity: 1,
+        },
+      ],
+    } as any);
+    expect(tx.layoutTemplate.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        // The idOf mock returns the code's length: DRAFT is 5.
+        data: expect.objectContaining({ statusId: 5n }),
+      }),
+    );
+  });
+
   it('refuses to publish a layout that is not a DRAFT', async () => {
     const svc = build();
     tx.layoutTemplate.findFirst.mockResolvedValue({

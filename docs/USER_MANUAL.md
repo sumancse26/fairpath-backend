@@ -38,7 +38,7 @@ For the people who run the platform and its operators. Screen names match the le
 3. **Branches** (Growth+): add each counter/office with its city.
 4. **Staff Users**: add staff and choose a role. Create **custom roles** under Roles if the standard six do not fit. You can only give permissions you hold yourself.
 5. **Catalog → Offerings**: add classes of service (e.g. *AC Sleeper*).
-6. **Catalog → Layout Templates**: draw the seat plan and save it as **DRAFT**, then **Publish** it (on plans with approvals, a second person must approve).
+6. **Catalog → Layout Templates**: draw the seat plan and save it as **DRAFT**, then **Publish** it (on plans with approvals, a second person must approve). If the request is rejected the layout shows **Rejected**; edit it or publish it again.
 7. **Catalog → Resources**: register each vehicle (identifier, registration number, status **ACTIVE**).
 8. **Catalog → Service Lines**: create the route with **at least two stops** in order.
 9. **Catalog → Schedules**: set departure time, weekdays and validity dates, and assign a vehicle.
@@ -52,7 +52,7 @@ For the people who run the platform and its operators. Screen names match the le
 | You see | Meaning / fix |
 |---------|---------------|
 | `Invalid layout: row X, column Y is already used` | Two cells in the same spot. Move one. |
-| `Layout template is X; only a DRAFT can be published` | It is already published or not a draft. Create a new draft. |
+| `Layout template is X; only a DRAFT or REJECTED one can be published` | It is already published or archived. Create a new draft. |
 | `Resource already has schedule N at HH:MM…` | The same vehicle is scheduled twice at that time on overlapping dates. Change time, dates or vehicle. |
 | `Service line needs at least two stops…` | Add stops to the route. |
 | `Resource is X; only an ACTIVE resource can be scheduled` | Set the vehicle to ACTIVE. |

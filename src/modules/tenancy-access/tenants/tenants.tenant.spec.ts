@@ -63,11 +63,15 @@ describe('TenantsService.updateTenant', () => {
     },
     plan: { findUnique: vi.fn() },
     lookupDtl: { findFirst: vi.fn() },
+    productType: { count: vi.fn() },
+    tenantProductType: { updateMany: vi.fn(), upsert: vi.fn() },
+    $transaction: vi.fn(),
   };
   const service = new TenantsService(db);
 
   beforeEach(() => {
     vi.resetAllMocks();
+    db.$transaction.mockImplementation((run: any) => run(db));
     db.tenant.findUnique.mockResolvedValue({ id: 5n, version: 1 });
     db.tenant.findFirst.mockResolvedValue(null);
     db.tenant.updateMany.mockResolvedValue({ count: 1 });
@@ -90,6 +94,26 @@ describe('TenantsService.updateTenant', () => {
         data: expect.objectContaining({ version: { increment: 1 } }),
       }),
     );
+  });
+
+  it('leaves product types alone when none are sent', async () => {
+    await service.updateTenant(validUpdate as any, '5', admin);
+    expect(db.tenantProductType.updateMany).not.toHaveBeenCalled();
+    expect(db.tenantProductType.upsert).not.toHaveBeenCalled();
+  });
+
+  it('enables the listed product types and disables the others', async () => {
+    db.productType.count.mockResolvedValue(2);
+    await service.updateTenant(
+      { ...validUpdate, tenant_product_type_id: [1, 2] } as any,
+      '5',
+      admin,
+    );
+    expect(db.tenantProductType.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: 5n, productTypeId: { notIn: [1n, 2n] } },
+      data: { isActive: false },
+    });
+    expect(db.tenantProductType.upsert).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a stale version the editor loaded', async () => {

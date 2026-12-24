@@ -11,7 +11,7 @@ A **maker** asks for a sensitive change. A different **checker** approves or rej
 `REFUND_OVER_LIMIT`, `FARE_CHANGE`, `LAYOUT_PUBLISH`, `RULE_CHANGE`, `ALLOCATION_CHANGE_NEAR_DEPARTURE`, `PAYOUT_APPROVAL`, `AGENT_CREDIT_LIMIT_CHANGE`, `KYC_OVERRIDE`.
 
 Only two are carried out automatically on approval:
-- **LAYOUT_PUBLISH** — turns the DRAFT layout template into PUBLISHED.
+- **LAYOUT_PUBLISH** — approving turns the DRAFT layout template into PUBLISHED; rejecting turns it REJECTED.
 - **ALLOCATION_CHANGE_NEAR_DEPARTURE** — moves the requested seats into their new pool.
 
 The others are recorded decisions that people act on.
@@ -36,7 +36,7 @@ The others are recorded decisions that people act on.
 - Already decided → `409 Approval request is already APPROVED/REJECTED`.
 - The status flip is conditional on still being PENDING, so two checkers deciding at once cannot both succeed (`409 no longer pending`).
 - The follow-up action runs **in the same transaction** as the decision, so they cannot diverge.
-  - Layout publish fails with `409` if the request has no `layout_id` or the template is no longer a DRAFT of this tenant.
+  - Layout publish fails with `409` if the request has no `layout_id` or the template is no longer a DRAFT or REJECTED one of this tenant.
   - Seat move fails with `409` if the request has no seats.
 - Every decision is written to the audit trail.
 

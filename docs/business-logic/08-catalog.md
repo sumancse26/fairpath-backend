@@ -26,10 +26,10 @@ A class of service, e.g. "AC Sleeper".
 > **Purpose:** Describe the seat plan of a vehicle type, so the system knows exactly which seats exist, which can be sold, and the capacity. Publishing locks a plan for use.
 
 The seat plan of a vehicle: a flat grid of cells.
-- Created as **DRAFT** together with all cells, atomically. Posting with an id replaces the name and whole grid of that **DRAFT** (`409 only a DRAFT can be updated`).
+- Created as **DRAFT** together with all cells, atomically. Posting with an id replaces the name and whole grid of that **DRAFT** or **REJECTED** template, which becomes DRAFT (`409` for any other status).
 - **Grid rules:** two cells cannot share a row+column; sellable cells need a capacity and a label; **labels are unique**; total capacity = sum of sellable cells. Max **500 cells**. Aisles, doors etc. are structure, not sellable.
 - Every cell/unit/position type must be an active value of the right group and global or of this product type.
-- **Publish (`POST /layout-templates/:id/publish`)** — only a DRAFT; must have sellable cells (`409`). With `MAKER_CHECKER` on the plan it raises a `LAYOUT_PUBLISH` approval instead and the template turns PUBLISHED on approval (see 04). Otherwise it publishes at once.
+- **Publish (`POST /layout-templates/:id/publish`)** — only a DRAFT or REJECTED template; must have sellable cells (`409`). With `MAKER_CHECKER` on the plan it raises a `LAYOUT_PUBLISH` approval instead and the template turns PUBLISHED on approval or REJECTED on rejection (see 04). A REJECTED template can be edited (it becomes DRAFT again) or published again. Otherwise it publishes at once.
 - Only **PUBLISHED** layouts can run trips.
 
 ## Resources (`/resources`)

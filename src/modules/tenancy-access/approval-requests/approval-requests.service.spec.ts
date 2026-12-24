@@ -48,6 +48,7 @@ describe('ApprovalRequestsService', () => {
     LAYOUT_PUBLISH: 11n,
     DRAFT: 30n,
     PUBLISHED: 31n,
+    LAYOUT_REJECTED: 32n,
     STAFF: 20n,
     CREATE: 21n,
     APPROVE: 22n,
@@ -95,11 +96,17 @@ describe('ApprovalRequestsService', () => {
         ),
       },
       lookupDtl: {
-        findFirst: vi.fn(async ({ where }: any) =>
-          LOOKUP_IDS[where.code] !== undefined
-            ? { id: LOOKUP_IDS[where.code] }
-            : null,
-        ),
+        findFirst: vi.fn(async ({ where }: any) => {
+          // REJECTED exists in two groups, so it needs the group to resolve.
+          const code =
+            where.lookupMst.code === 'LAYOUT_STATUS' &&
+            where.code === 'REJECTED'
+              ? 'LAYOUT_REJECTED'
+              : where.code;
+          return LOOKUP_IDS[code] !== undefined
+            ? { id: LOOKUP_IDS[code] }
+            : null;
+        }),
         findUnique: vi.fn(async ({ where }: any) =>
           codeOf(where.id) ? { code: codeOf(where.id) } : null,
         ),
@@ -515,9 +522,17 @@ describe('ApprovalRequestsService', () => {
         });
       });
 
-      it('leaves the layout alone when rejected', async () => {
+      it('marks the DRAFT layout REJECTED when rejected', async () => {
         await decideAs('REJECTED');
-        expect(mockDb.tx.layoutTemplate.updateMany).not.toHaveBeenCalled();
+        expect(mockDb.tx.layoutTemplate.updateMany).toHaveBeenCalledWith({
+          where: { id: 9n, tenantId: 1n, statusId: LOOKUP_IDS.DRAFT },
+          data: { statusId: LOOKUP_IDS.LAYOUT_REJECTED },
+        });
+      });
+
+      it('still rejects when the layout is no longer a DRAFT', async () => {
+        mockDb.tx.layoutTemplate.updateMany.mockResolvedValue({ count: 0 });
+        await expect(decideAs('REJECTED')).resolves.toBeDefined();
       });
 
       it('conflicts when the layout is no longer a DRAFT', async () => {

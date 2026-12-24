@@ -291,6 +291,8 @@ export class ApprovalRequestsService {
 
       if (decision === 'APPROVED') {
         await this.applyApproved(tx, existing);
+      } else {
+        await this.applyRejected(tx, existing);
       }
 
       await this.writeAudit(tx, {
@@ -351,6 +353,37 @@ export class ApprovalRequestsService {
         'Layout template is no longer a DRAFT of this tenant',
       );
     }
+  }
+
+  /**
+   * A rejected LAYOUT_PUBLISH turns the DRAFT layout template REJECTED. It
+   * never fails the decision: a request whose layout is missing or no longer a
+   * DRAFT must still be rejectable. Other actions have nothing to mark.
+   */
+  private async applyRejected(
+    tx: Prisma.TransactionClient,
+    request: ApprovalRequest,
+  ): Promise<void> {
+    if ((await this.lookupCode(request.actionTypeId)) !== 'LAYOUT_PUBLISH') {
+      return;
+    }
+    const layoutId = (request.payload as { layout_id?: unknown } | null)
+      ?.layout_id;
+    if (typeof layoutId !== 'number' || !Number.isSafeInteger(layoutId)) {
+      return;
+    }
+    const [draftId, rejectedId] = await Promise.all([
+      this.lookupId('LAYOUT_STATUS', 'DRAFT'),
+      this.lookupId('LAYOUT_STATUS', 'REJECTED'),
+    ]);
+    await tx.layoutTemplate.updateMany({
+      where: {
+        id: BigInt(layoutId),
+        tenantId: request.tenantId,
+        statusId: draftId,
+      },
+      data: { statusId: rejectedId },
+    });
   }
 
   /** Performs the seat move a checker approved (`POST /allocation/move-units` near departure). */

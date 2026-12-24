@@ -66,12 +66,18 @@ export class LayoutTemplatesController {
 
   @Post(':id/publish')
   @HttpCode(HttpStatus.OK)
-  @ResponseMessage('Layout template publish processed')
-  publish(
+  @ResponseMessage('Layout template published successfully')
+  async publish(
     @Param('id', { schema: idPathSchema }) id: number,
     @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
     @TenantScope() tenantId?: string,
   ) {
-    return this.layouts.publish(user, id, tenantId);
+    const result = await this.layouts.publish(user, id, tenantId);
+    if ('approval_status' in result) {
+      res.locals.responseMessage =
+        'Publish request sent for approval; the layout template stays DRAFT until it is approved';
+    }
+    return result;
   }
 }

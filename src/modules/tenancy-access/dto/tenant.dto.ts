@@ -20,11 +20,18 @@ const tenantDomain = z
   .nullable()
   .optional();
 
+// Product type id(s) of a tenant (e.g. BUS): one id or a list. Saved as
+// tenant_product_type rows.
+const tenantProductTypeIds = z
+  .union([z.number().int().min(1), z.array(z.number().int().min(1)).max(50)])
+  .optional();
+
 export const createTenantSchema = z.object({
   id: z.number().nullable().optional(),
   plan_id: z.number().int().min(1, 'Plan ID is required'),
   name: tenantName,
   domain: tenantDomain,
+  tenant_product_type_id: tenantProductTypeIds,
 });
 
 export type CreateTenantType = z.infer<typeof createTenantSchema>;
@@ -46,6 +53,9 @@ export const updateTenantSchema = z.object({
   status_id: z.number().int().min(1, 'Status is required'),
   payment_model_id: z.number().int().min(1, 'Payment model is required'),
   domain: tenantDomain,
+  // The full selection: listed types are enabled, all others disabled ([]
+  // disables every one). Omit to leave them unchanged.
+  tenant_product_type_id: tenantProductTypeIds,
   // The version the editor loaded; a different stored version means someone else saved first.
   version: z.number().int().min(1).optional(),
 });

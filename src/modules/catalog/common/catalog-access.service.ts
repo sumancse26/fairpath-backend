@@ -26,7 +26,9 @@ export class CatalogAccessService {
   async assertProductType(
     productTypeId: bigint,
     tenantId: bigint | null,
+    options: { requireTenantEnabled?: boolean } = {},
   ): Promise<void> {
+    const { requireTenantEnabled = true } = options;
     const pt = await this.db.productType.findUnique({
       where: { id: productTypeId },
       select: { isActive: true },
@@ -39,7 +41,7 @@ export class CatalogAccessService {
     if (!pt.isActive) {
       throw new UnprocessableEntityException('Product type is not active');
     }
-    if (tenantId !== null) {
+    if (tenantId !== null && requireTenantEnabled) {
       const enabled = await this.db.tenantProductType.findUnique({
         where: { tenantId_productTypeId: { tenantId, productTypeId } },
         select: { isActive: true },

@@ -537,6 +537,7 @@ const GLOBAL_LOOKUPS: LookupGroup[] = [
   g('LAYOUT_STATUS', 'Layout template status', 'layout_template.status_id', [
     ['DRAFT', 'Draft'],
     ['PUBLISHED', 'Published'],
+    ['REJECTED', 'Rejected'],
     ['ARCHIVED', 'Archived', TERM],
   ]),
   g(
