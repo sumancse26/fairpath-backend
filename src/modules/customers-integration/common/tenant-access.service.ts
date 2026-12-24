@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
+import { hasPermission } from '../../tenancy-access/feature-access/effective-access.js';
 import { parseIdHeader } from './id.js';
 
 /**
@@ -57,15 +58,11 @@ export class TenantAccessService {
       throw new ForbiddenException('You cannot act on another tenant');
     }
 
-    const granted = user.roleId
-      ? await this.db.rolePermission.findFirst({
-          where: {
-            roleId: BigInt(user.roleId),
-            permission: { code: permission },
-          },
-          select: { roleId: true },
-        })
-      : null;
+    const granted = await hasPermission(
+      this.db,
+      { userId: user.id, roleId: user.roleId, tenantId: own },
+      permission,
+    );
     if (!granted) {
       throw new ForbiddenException(`Missing permission: ${permission}`);
     }

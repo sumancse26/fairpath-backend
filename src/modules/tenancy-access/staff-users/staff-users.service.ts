@@ -17,6 +17,7 @@ import type {
 import { DatabaseService } from '../../../database/database.service.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { FEATURE_STATUS_ACTIVE } from '../../auth/nav-menu.service.js';
+import { hasPermission } from '../feature-access/effective-access.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 
 const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
@@ -610,9 +611,6 @@ export class StaffUsersService {
                 name: true,
                 isSystem: true,
                 tenantId: true,
-                rolePermissions: {
-                  select: { permission: { select: { code: true } } },
-                },
               },
             },
             status: { select: { code: true } },
@@ -635,18 +633,25 @@ export class StaffUsersService {
         membership.role.tenantId === null &&
         membership.role.name.toLowerCase() === PLATFORM_SUPER_ADMIN_ROLE_NAME,
     );
-    const isTenantAdmin =
+    let isTenantAdmin =
       tenantId !== null &&
       activeMemberships.some(
         (membership) =>
           membership.tenantId === tenantId &&
-          (membership.role.name.trim().toLowerCase() ===
-            TENANT_ADMIN_ROLE_NAME ||
-            (permission !== undefined &&
-              membership.role.rolePermissions.some(
-                (rp) => rp.permission.code === permission,
-              ))),
+          membership.role.name.trim().toLowerCase() === TENANT_ADMIN_ROLE_NAME,
       );
+
+    // Or the permission, from the role or from a granted feature.
+    if (!isPlatformSuperAdmin && !isTenantAdmin && permission && tenantId) {
+      const own = activeMemberships.find((m) => m.tenantId === tenantId);
+      isTenantAdmin =
+        own !== undefined &&
+        (await hasPermission(
+          this.db,
+          { userId: creatorId, roleId: own.roleId, tenantId },
+          permission,
+        ));
+    }
 
     if (!isPlatformSuperAdmin && tenantId === null) {
       throw new BadRequestException('Tenant is required');

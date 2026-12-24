@@ -23,6 +23,7 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { TenantsModule } from './modules/tenancy-access/tenants/tenants.module.js';
 import { StaffUsersModule } from './modules/tenancy-access/staff-users/staff-users.module.js';
 import { ApprovalRequestsModule } from './modules/tenancy-access/approval-requests/approval-requests.module.js';
+import { FeatureAccessModule } from './modules/tenancy-access/feature-access/feature-access.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { OperationsAllocationModule } from './modules/operations-allocation/operations-allocation.module.js';
 import { BookingMoneyModule } from './modules/booking-money/booking-money.module.js';
@@ -102,6 +103,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     TenantsModule,
     StaffUsersModule,
     ApprovalRequestsModule,
+    FeatureAccessModule,
     LocationsModule,
     CatalogModule,
     OperationsAllocationModule,

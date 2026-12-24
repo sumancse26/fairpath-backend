@@ -11,6 +11,7 @@ import {
   type ApprovalRequest,
 } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
+import { hasPermission } from '../feature-access/effective-access.js';
 import { TtlCache } from '../../../common/utils/ttl-cache.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import { moveUnitsInTx } from '../../operations-allocation/allocation/move-units.js';
@@ -35,6 +36,7 @@ const PERMISSION_REVIEW = 'approval.review';
 type DecisionStatus = 'APPROVED' | 'REJECTED';
 
 interface Scope {
+  userId: string;
   isSuperAdmin: boolean;
   tenantId: bigint | null;
   roleId: bigint | null;
@@ -450,7 +452,12 @@ export class ApprovalRequestsService {
         ? BigInt(roleFromCookie)
         : null);
 
-    return { isSuperAdmin: user.isSuperAdmin, tenantId, roleId };
+    return {
+      userId: user.id,
+      isSuperAdmin: user.isSuperAdmin,
+      tenantId,
+      roleId,
+    };
   }
 
   /** Super admins and tenant admins may decide their own requests. */
@@ -462,7 +469,7 @@ export class ApprovalRequestsService {
     );
   }
 
-  /** Super admins have every permission; others through their role (cached briefly). */
+  /** Super admins have every permission; others through grants (cached briefly). */
   private async hasPermission(
     scope: Scope,
     permissionCode: string,
@@ -470,17 +477,9 @@ export class ApprovalRequestsService {
     if (scope.isSuperAdmin) {
       return true;
     }
-    const roleId = scope.roleId;
-    return (
-      roleId !== null &&
-      this.permissionCache.getOrLoad(
-        `${roleId}:${permissionCode}`,
-        async () =>
-          (await this.db.rolePermission.findFirst({
-            where: { roleId, permission: { code: permissionCode } },
-            select: { roleId: true },
-          })) !== null,
-      )
+    return this.permissionCache.getOrLoad(
+      `${scope.userId}:${scope.roleId}:${permissionCode}`,
+      () => hasPermission(this.db, scope, permissionCode),
     );
   }
 

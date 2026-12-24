@@ -84,6 +84,20 @@ describe('NavMenuService', () => {
     },
   };
 
+  const direct = { userFeatures: { some: { staffUserId: 10n } } };
+  const shared = { roleFeatures: { some: { roleId: 3n } } };
+  const override = { tenantId: 1n, roleId: 3n };
+  const grants = {
+    OR: [
+      {
+        ...shared,
+        tenantRoleFeatures: { none: { ...override, isGranted: false } },
+      },
+      { tenantRoleFeatures: { some: { ...override, isGranted: true } } },
+      direct,
+    ],
+  };
+
   beforeEach(() => {
     db = { features: { findMany: vi.fn() } };
     service = new NavMenuService(db);
@@ -101,9 +115,7 @@ describe('NavMenuService', () => {
       1,
       expect.objectContaining({
         where: {
-          status: FEATURE_STATUS_ACTIVE,
-          ...planOff,
-          roleFeatures: { some: { roleId: 3n } },
+          AND: [{ status: FEATURE_STATUS_ACTIVE, ...planOff }, grants],
         },
       }),
     );
@@ -144,15 +156,24 @@ describe('NavMenuService', () => {
     expect(db.features.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          status: FEATURE_STATUS_ACTIVE,
-          roleFeatures: { some: { roleId: 3n } },
+          AND: [{ status: FEATURE_STATUS_ACTIVE }, { OR: [shared, direct] }],
         },
       }),
     );
   });
 
-  it('returns nothing to a user without a role, without querying', async () => {
-    expect(await service.listForUser({ ...user, roleId: null })).toEqual([]);
-    expect(db.features.findMany).not.toHaveBeenCalled();
+  it('still shows direct grants to a user without a role', async () => {
+    db.features.findMany.mockResolvedValueOnce([row(3)]);
+
+    const tree = await service.listForUser({ ...user, roleId: null });
+
+    expect(names(tree)).toEqual(['F3']);
+    expect(db.features.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [{ status: FEATURE_STATUS_ACTIVE, ...planOff }, direct],
+        },
+      }),
+    );
   });
 });

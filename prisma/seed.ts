@@ -1651,6 +1651,7 @@ const FEATURE_TREE: FeatureSeed[] = [
       'MAKER_CHECKER',
     ),
     screen('Audit Logs', '/audit-logs', 'audit.read'), // /audit-logs
+    screen('Feature Access', '/feature-access', 'role.manage'), // /feature-access
   ]),
 
   // Cluster B: Customers & Integration
@@ -1772,6 +1773,7 @@ async function seedFeatures(roleIds: Record<string, bigint>) {
         // Siblings appear in FEATURE_TREE order (Dashboard first); steps of
         // 10 leave room to insert items by hand.
         sortOrder: (index + 1) * 10,
+        permissionCode: item.perm ?? null,
         status: 1,
       };
       // Keyed rows match on feature_key (including rows the migration copied

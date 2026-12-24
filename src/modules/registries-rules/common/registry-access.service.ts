@@ -6,6 +6,7 @@ import {
 import { Prisma } from '../../../generated/prisma/client.js';
 import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
+import { hasPermission } from '../../tenancy-access/feature-access/effective-access.js';
 
 type AuditAction =
   | 'CREATE'
@@ -39,12 +40,11 @@ export class RegistryAccessService {
     if (u.isSuperAdmin) {
       return u;
     }
-    const granted = u.roleId
-      ? await this.db.rolePermission.findFirst({
-          where: { roleId: BigInt(u.roleId), permission: { code: permission } },
-          select: { roleId: true },
-        })
-      : null;
+    const granted = await hasPermission(
+      this.db,
+      { userId: u.id, roleId: u.roleId, tenantId: u.tenantId },
+      permission,
+    );
     if (!granted) {
       throw new ForbiddenException(`Missing permission: ${permission}`);
     }

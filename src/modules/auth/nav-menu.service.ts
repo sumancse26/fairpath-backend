@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { DatabaseService } from '../../database/database.service.js';
+import {
+  availableFeatureWhere,
+  FEATURE_STATUS_ACTIVE,
+  grantedFeatureWhere,
+} from '../tenancy-access/feature-access/effective-access.js';
 import type { AuthUser } from './types/auth.types.js';
 import type { FeatureRecord, NavMenuItem } from './types/nav-menu.types.js';
 
-/** features.status value of a feature shown in the menu. */
-export const FEATURE_STATUS_ACTIVE = 1;
+export { FEATURE_STATUS_ACTIVE };
 
 /** Ancestor levels fetched at most; guards against a cycle in `parent`. */
 const MAX_DEPTH = 10;
@@ -30,23 +34,26 @@ export class NavMenuService {
    * so only visible features are fetched:
    *  - feature: active (status 1);
    *  - plan:    not switched off for the tenant's plan in plan_feature;
-   *  - role:    granted to the user's role in role_features.
+   *  - grant:   given to the user's role (role_features) or to the user
+   *             (user_features).
    * The parents of granted features are then fetched so the tree can be
    * built; they must pass the feature and plan checks too, and a parent that
-   * fails hides its whole branch. Super admins skip the role and plan checks.
+   * fails hides its whole branch. Super admins skip the grant and plan checks.
    */
   async listForUser(user: AuthUser): Promise<NavMenuItem[]> {
-    if (!user.isSuperAdmin && !user.roleId) {
-      return [];
-    }
-
     const visible = this.visibleWhere(user);
     const granted = await this.db.features.findMany({
       where: user.isSuperAdmin
         ? visible
         : {
-            ...visible,
-            roleFeatures: { some: { roleId: BigInt(user.roleId!) } },
+            AND: [
+              visible,
+              grantedFeatureWhere({
+                userId: user.id,
+                roleId: user.roleId,
+                tenantId: user.tenantId,
+              }),
+            ],
           },
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       select: FEATURE_SELECT,
@@ -58,20 +65,7 @@ export class NavMenuService {
 
   /** Feature and plan checks, shared by granted rows and their parents. */
   private visibleWhere(user: AuthUser): Prisma.FeaturesWhereInput {
-    const where: Prisma.FeaturesWhereInput = { status: FEATURE_STATUS_ACTIVE };
-    // Only an explicit "off" in the tenant's plan hides a feature; features
-    // the plan matrix does not mention are not plan-gated.
-    if (!user.isSuperAdmin && user.tenantId) {
-      where.NOT = {
-        planFeatures: {
-          some: {
-            isEnabled: false,
-            plan: { tenants: { some: { id: BigInt(user.tenantId) } } },
-          },
-        },
-      };
-    }
-    return where;
+    return availableFeatureWhere(user.isSuperAdmin ? null : user.tenantId);
   }
 
   /**

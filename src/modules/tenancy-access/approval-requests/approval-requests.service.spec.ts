@@ -95,6 +95,8 @@ describe('ApprovalRequestsService', () => {
             : null,
         ),
       },
+      features: { findFirst: vi.fn().mockResolvedValue(null) },
+      tenantRoleFeatures: { findFirst: vi.fn().mockResolvedValue(null) },
       lookupDtl: {
         findFirst: vi.fn(async ({ where }: any) => {
           // REJECTED exists in two groups, so it needs the group to resolve.

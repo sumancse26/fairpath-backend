@@ -49,3 +49,18 @@ Operations: `trip.read`, `trip.manage`, `trip.change`, `allocation.manage`, `hol
 Booking & money: `booking.read`, `booking.create`, `booking.cancel`, `booking.board`, `payment.capture`, `payment.read`, `ticket.issue`, `ticket.void`, `refund.request`, `refund.approve`, `promo.manage`, `ledger.read`, `settlement.manage`, `report.view`.
 Customers: `customer.read`, `customer.manage`. Supplier: `supplier.manage`. Crew: `crew.read`, `crew.manage`.
 Platform: `platform.tenant.manage`, `platform.plan.manage`, `platform.config.manage`.
+
+## Feature access
+
+Source: `src/modules/tenancy-access/feature-access` (`/feature-access/*`, console screen **Feature Access**)
+
+> **Purpose:** Open a screen to a whole role, or to one staff member, without building a new role.
+
+- A grant shows the screen in the menu **and** gives the permission that screen carries (`features.permission_code`), so the API accepts its calls.
+- A user gets their role's screens (`role_features`, with their company's changes in `tenant_role_features`) plus direct grants (`user_features`). There is no per-user "deny". A feature switched off by the tenant's plan stays hidden.
+- A screen carries one permission, usually the viewing one: granting **Bookings** gives `booking.read`, not `booking.create`. Screens sharing a code open the same API reads (e.g. all `catalog.read` screens).
+- Managing access needs `role.manage` (or super admin). Non-super admins stay inside their tenant and can only give or remove features they hold.
+- System roles are shared by every tenant. A super admin changes them for everyone; a tenant admin's change applies to their own company only and is kept when the seed runs again. Non-super admins cannot change the Tenant Admin role or their own role; nobody can change the super admin role.
+- Unticking a screen on a role also takes away its permission from the role, unless another of the role's screens carries it. Permissions with no screen (e.g. `booking.create`) are not touched.
+- Granting **Staff Users** gives `staff.manage`, which allows creating staff with any tenant role, Tenant Admin included.
+- Checks made on role names are not affected: managing roles stays with the Tenant Admin, and creating agents with the Tenant Admin or Operations Manager.

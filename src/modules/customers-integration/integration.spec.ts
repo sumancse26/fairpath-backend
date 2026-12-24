@@ -174,6 +174,8 @@ describe('TenantAccessService', () => {
       rolePermission: {
         findFirst: vi.fn().mockResolvedValue(granted ? { roleId: 3n } : null),
       },
+      features: { findFirst: vi.fn().mockResolvedValue(null) },
+      tenantRoleFeatures: { findFirst: vi.fn().mockResolvedValue(null) },
       tenant: { findUnique: vi.fn().mockResolvedValue({ id: 7n }) },
     };
     return { db, access: new TenantAccessService(db) };
