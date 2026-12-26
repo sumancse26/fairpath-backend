@@ -4,6 +4,7 @@ import { ApiKeysController } from './api-keys/api-keys.controller.js';
 import { ApiKeysService } from './api-keys/api-keys.service.js';
 import { LookupResolver } from './common/lookup-resolver.service.js';
 import { TenantAccessService } from './common/tenant-access.service.js';
+import { CustomerSessionController } from './customer-auth/customer-session.controller.js';
 import { CustomerAuthController } from './customer-auth/customer-auth.controller.js';
 import { CustomerAuthService } from './customer-auth/customer-auth.service.js';
 import { CustomerJwtProvider } from './customer-auth/customer-jwt.provider.js';
@@ -21,6 +22,7 @@ import { WebhooksService } from './webhooks/webhooks.service.js';
   imports: [DatabaseModule],
   controllers: [
     CustomerAuthController,
+    CustomerSessionController,
     CustomersController,
     ApiKeysController,
     WebhooksController,

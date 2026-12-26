@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import bcrypt from 'bcryptjs';
 import { AuthService } from './auth.service.js';
+import { base32Decode, sealTotpSecret, totpCode } from './totp.js';
 
 describe('AuthService', () => {
   let authService: AuthService;
@@ -74,43 +75,101 @@ describe('AuthService', () => {
       ).rejects.toThrow('Invalid email or password');
     });
 
-    it('rejects a locked account without checking the password', async () => {
-      mockDb.staffUser.findUnique.mockResolvedValue({
-        id: 1n,
-        email: 'user@test.com',
-        passwordHash: await bcrypt.hash('pass', 4),
-        statusId: 15n,
-        lockedUntil: new Date(Date.now() + 60_000),
-        memberships: [],
-      });
+    const account = async (extra: object = {}) => ({
+      id: 1n,
+      email: 'user@test.com',
+      passwordHash: await bcrypt.hash('pass', 4),
+      statusId: 15n,
+      memberships: [],
+      ...extra,
+    });
+    const attempt = (password: string, ip = '10.0.0.1', code?: string) =>
+      authService.login({ email: 'user@test.com', password, code }, ip);
 
-      await expect(
-        authService.login({ email: 'user@test.com', password: 'pass' }),
-      ).rejects.toThrow('Too many failed attempts');
+    it('answers a locked account like a wrong password', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue(
+        await account({ lockedUntil: new Date(Date.now() + 60_000) }),
+      );
+
+      await expect(attempt('pass')).rejects.toThrow(
+        'Invalid email or password',
+      );
       expect(mockDb.staffUser.update).not.toHaveBeenCalled();
     });
 
-    it('locks the account after repeated failures', async () => {
-      mockDb.staffUser.findUnique.mockResolvedValue({
-        id: 1n,
-        email: 'user@test.com',
-        passwordHash: await bcrypt.hash('pass', 4),
-        statusId: 15n,
-        memberships: [],
-      });
-      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 5 });
+    it('locks an address after five failures, not the owner elsewhere', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue(await account());
+      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 1 });
+      for (let i = 0; i < 5; i++) {
+        await expect(attempt('wrong')).rejects.toThrow('Invalid email');
+      }
 
-      await expect(
-        authService.login({ email: 'user@test.com', password: 'wrong' }),
-      ).rejects.toThrow('Invalid email or password');
+      await expect(attempt('pass')).rejects.toThrow('Too many failed attempts');
+      mockTokenService.issue.mockResolvedValue({ accessToken: 'a' });
+      await expect(attempt('pass', '10.0.0.2')).resolves.toBeDefined();
+    });
+
+    it('locks unknown emails the same way', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue(null);
+      for (let i = 0; i < 5; i++) {
+        await expect(attempt('wrong')).rejects.toThrow('Invalid email');
+      }
+
+      await expect(attempt('wrong')).rejects.toThrow(
+        'Too many failed attempts',
+      );
+    });
+
+    it('locks the account at the account-wide ceiling', async () => {
+      mockDb.staffUser.findUnique.mockResolvedValue(await account());
+      mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 50 });
+
+      await expect(attempt('wrong')).rejects.toThrow('Invalid email');
       expect(mockDb.staffUser.update).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({
-            failedLoginAttempts: 0,
-            lockedUntil: expect.any(Date),
-          }),
+          data: { failedLoginAttempts: 0, lockedUntil: expect.any(Date) },
         }),
       );
+    });
+
+    describe('with two-step verification', () => {
+      const secret = 'JBSWY3DPEHPK3PXP';
+      const withMfa = async () => {
+        process.env.JWT_SECRET ||= 'x'.repeat(32);
+        mockDb.staffUser.findUnique.mockResolvedValue(
+          await account({
+            mfaEnabled: true,
+            mfaSecret: sealTotpSecret(secret),
+          }),
+        );
+        mockDb.staffUser.update.mockResolvedValue({ failedLoginAttempts: 1 });
+        mockTokenService.issue.mockResolvedValue({ accessToken: 'a' });
+      };
+      const current = () =>
+        totpCode(base32Decode(secret), Math.floor(Date.now() / 30_000));
+
+      it('issues nothing on the password alone', async () => {
+        await withMfa();
+        await expect(attempt('pass')).rejects.toMatchObject({ status: 428 });
+        expect(mockTokenService.issue).not.toHaveBeenCalled();
+      });
+
+      it('accepts a fresh code', async () => {
+        await withMfa();
+        mockDb.staffUser.updateMany = vi.fn().mockResolvedValue({ count: 1 });
+        await expect(
+          attempt('pass', '10.0.0.1', current()),
+        ).resolves.toBeDefined();
+      });
+
+      it('refuses a code used before', async () => {
+        await withMfa();
+        mockDb.staffUser.updateMany = vi.fn().mockResolvedValue({ count: 0 });
+        await expect(attempt('pass', '10.0.0.1', current())).rejects.toThrow(
+          'That code is not correct',
+        );
+        expect(mockTokenService.issue).not.toHaveBeenCalled();
+      });
     });
 
     it('throws on wrong password', async () => {

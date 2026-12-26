@@ -20,6 +20,9 @@ export interface CaptureResult {
  * payment for a booking that has already expired is kept and queued for a
  * full refund instead. Runs inside the caller's transaction.
  */
+/** Without 0, 1, I and O, which are easy to misread. */
+const TICKET_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
 @Injectable()
 export class PaymentCaptureService {
   constructor(
@@ -331,7 +334,11 @@ export class PaymentCaptureService {
     for (const item of items) {
       let ticketNo = '';
       for (let attempt = 0; attempt < 10; attempt++) {
-        const candidate = `TKT-${ym}-${String(randomInt(0, 1_000_000)).padStart(6, '0')}`;
+        // Long and random: the number alone must not be guessable.
+        const candidate = `TKT-${ym}-${Array.from(
+          { length: 12 },
+          () => TICKET_ALPHABET[randomInt(TICKET_ALPHABET.length)],
+        ).join('')}`;
         const clash = await tx.ticket.findUnique({
           where: { ticketNo: candidate },
           select: { id: true },

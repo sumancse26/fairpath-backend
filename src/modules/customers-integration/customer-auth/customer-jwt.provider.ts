@@ -12,7 +12,10 @@ import {
   CUSTOMER_TOKEN_TYPE,
   type CustomerPrincipal,
 } from './customer-auth.constants.js';
-import { customerSigningKey } from './customer-token.service.js';
+import {
+  CustomerTokenService,
+  customerSigningKey,
+} from './customer-token.service.js';
 
 const ID = /^[1-9]\d*$/;
 
@@ -45,7 +48,27 @@ export class CustomerJwtProvider extends JwtBearerProvider<CustomerPrincipal> {
       CUSTOMER_ROUTE_KEY,
       [context.getHandler(), context.getClass()],
     );
-    return customerRoute ? super.authenticate(context) : null;
+    if (!customerRoute) {
+      return null;
+    }
+    const principal = await super.authenticate(context);
+    if (!principal) {
+      return principal;
+    }
+    // A signature alone outlives sign-out: the session must still exist.
+    const token = /^Bearer\s+(\S+)$/i.exec(
+      this.header(context, 'authorization') ?? '',
+    )?.[1];
+    const session = token
+      ? await this.db.customerSession.findFirst({
+          where: {
+            tokenHash: CustomerTokenService.hash(token),
+            expiresAt: { gt: new Date() },
+          },
+          select: { id: true },
+        })
+      : null;
+    return session ? principal : null;
   }
 
   /** The token must still point at an existing profile of the tenant it was issued for. */

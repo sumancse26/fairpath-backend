@@ -175,6 +175,13 @@ export class CustomerAuthService {
     };
   }
 
+  /** Ends one session; the token stops working at once. */
+  async logout(token: string): Promise<void> {
+    await this.db.customerSession.deleteMany({
+      where: { tokenHash: CustomerTokenService.hash(token) },
+    });
+  }
+
   /**
    * The identity for this email, matched case-insensitively so rows written
    * with another casing (imports, older data) are reused, not duplicated.

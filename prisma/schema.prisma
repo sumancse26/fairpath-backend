@@ -215,6 +215,9 @@ model StaffUser {
   passwordHash String? @map("password_hash") @db.VarChar(255)
   mfaEnabled   Boolean @map("mfa_enabled")
   mfaSecret    String? @map("mfa_secret") @db.VarChar(255)
+  mfaLastStep  BigInt? @map("mfa_last_step")
+  /// Access tokens issued before this moment are refused.
+  sessionsValidFrom DateTime? @map("sessions_valid_from")
   statusId     BigInt  @map("status_id") // STAFF_STATUS
   tenantId     BigInt? @map("tenant_id")
 
@@ -660,6 +663,7 @@ model CustomerSession {
 
   @@index([identityId])
   @@index([tenantId])
+  @@index([tokenHash])
   @@map("customer_session")
 }
 
@@ -1889,6 +1893,7 @@ model Promo {
   discountValue    Decimal           @map("discount_value") @db.Decimal(10, 2)
   minCartAmount    BigInt            @map("min_cart_amount")
   maxDiscount      BigInt            @map("max_discount")
+  maxRedemptions   Int?              @map("max_redemptions")
   startAt          DateTime?         @map("start_at") @db.Timestamptz(6)
   endAt            DateTime?         @map("end_at") @db.Timestamptz(6)
   discountType     LookupDtl         @relation("lk_Promo_discountType", fields: [discountTypeId], references: [id])

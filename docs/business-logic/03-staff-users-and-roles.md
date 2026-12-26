@@ -16,7 +16,9 @@ Source: `src/modules/tenancy-access/staff-users`
 - The branch, when given, must belong to the tenant.
 - The new user gets an active membership (tenant + branch + role).
 
-**List (`GET /staff-users`)** — Super Admin may list any tenant; everyone else is limited to their own tenant. The response says whether the caller may add staff (drives the "Add" button).
+**Account control** — `PATCH /staff-users/:id/status` (ACTIVE or SUSPENDED), `POST /staff-users/:id/reset-password`, `POST /staff-users/:id/reset-mfa`. Each signs the user out everywhere. Needs Tenant Admin or `staff.manage`; without Tenant Admin the target may have no more access than the caller. Never your own account, never another company's.
+
+**List (`GET /staff-users`, and the role reads)** — needs `staff.manage` or `role.manage`. Super Admin may list any tenant; everyone else is limited to their own tenant. The response says whether the caller may add staff (drives the "Add" button).
 
 ## Roles & permissions
 
@@ -63,5 +65,5 @@ Source: `src/modules/tenancy-access/feature-access` (`/feature-access/*`, consol
 - Managing access needs `role.manage` (or super admin). Non-super admins stay inside their tenant and can only give or remove features they hold.
 - System roles are shared by every tenant. A super admin changes them for everyone; a tenant admin's change applies to their own company only and is kept when the seed runs again. Non-super admins cannot change the Tenant Admin role or their own role; nobody can change the super admin role.
 - Unticking a screen on a role also takes away its permission from the role, unless another of the role's screens carries it. Permissions with no screen (e.g. `booking.create`) are not touched.
-- Granting **Staff Users** gives `staff.manage`, which allows creating staff with any tenant role, Tenant Admin included.
+- Granting **Staff Users** gives `staff.manage`, which allows creating staff with roles that carry no more access than the creator's own (never Tenant Admin).
 - Checks made on role names are not affected: managing roles stays with the Tenant Admin, and creating agents with the Tenant Admin or Operations Manager.

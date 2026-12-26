@@ -17,8 +17,12 @@ import type {
 import { DatabaseService } from '../../../database/database.service.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { FEATURE_STATUS_ACTIVE } from '../../auth/nav-menu.service.js';
-import { hasPermission } from '../feature-access/effective-access.js';
+import {
+  applyOverrides,
+  hasPermission,
+} from '../feature-access/effective-access.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
+import { AuthService } from '../../auth/auth.service.js';
 
 const ACTIVE_MEMBERSHIP_STATUS_ID = 20n;
 const PLATFORM_SUPER_ADMIN_ROLE_ID = 1n;
@@ -68,13 +72,130 @@ interface StaffUserRow {
 
 @Injectable()
 export class StaffUsersService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly auth: AuthService,
+  ) {}
+
+  // ---------------------------------------------------------------------------
+  // Another account's sign-in: suspend, reset password, reset MFA
+  // ---------------------------------------------------------------------------
+
+  async setStatus(id: number, status: 'ACTIVE' | 'SUSPENDED', user: AuthUser) {
+    const targetId = await this.assertCanControlAccount(id, user);
+    const lookup = await this.db.lookupDtl.findFirst({
+      where: { code: status, lookupMst: { code: STAFF_STATUS_LOOKUP_CODE } },
+      select: { id: true },
+    });
+    if (!lookup) {
+      throw new NotFoundException(`Staff status ${status} not found`);
+    }
+    await this.db.staffUser.update({
+      where: { id: targetId },
+      data: { statusId: lookup.id },
+    });
+    await this.auth.endSessions(targetId.toString());
+  }
+
+  async resetPassword(id: number, password: string, user: AuthUser) {
+    const targetId = await this.assertCanControlAccount(id, user);
+    await this.db.staffUser.update({
+      where: { id: targetId },
+      data: {
+        passwordHash: await bcrypt.hash(password, PASSWORD_SALT_ROUNDS),
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+    });
+    await this.auth.endSessions(targetId.toString());
+  }
+
+  /** For a lost phone: the owner signs in with the password and enrols again. */
+  async resetMfa(id: number, user: AuthUser) {
+    const targetId = await this.assertCanControlAccount(id, user);
+    await this.db.staffUser.update({
+      where: { id: targetId },
+      data: { mfaEnabled: false, mfaSecret: null, mfaLastStep: null },
+    });
+    await this.auth.endSessions(targetId.toString());
+  }
+
+  /**
+   * Taking over an account is as good as holding its roles, so the caller may
+   * only control accounts that have no more access than their own.
+   */
+  private async assertCanControlAccount(
+    id: number,
+    user: AuthUser | undefined,
+  ): Promise<bigint> {
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    const targetId = BigInt(id);
+    if (targetId === BigInt(user.id)) {
+      throw new ForbiddenException(
+        'Use your own account settings to change your sign-in',
+      );
+    }
+    const tenantId = user.tenantId ? BigInt(user.tenantId) : null;
+    const target = await this.db.staffUser.findUnique({
+      where: { id: targetId },
+      select: {
+        tenantId: true,
+        memberships: {
+          select: { tenantId: true, roleId: true, statusId: true },
+        },
+      },
+    });
+    const notFound = new NotFoundException(`Staff user ${id} not found`);
+    if (!target) {
+      throw notFound;
+    }
+    if (user.isSuperAdmin) {
+      return targetId;
+    }
+
+    // Anyone outside the caller's company does not exist for them.
+    if (
+      tenantId === null ||
+      (target.tenantId !== tenantId &&
+        !target.memberships.some((m) => m.tenantId === tenantId)) ||
+      target.memberships.some((m) => m.tenantId !== tenantId)
+    ) {
+      throw notFound;
+    }
+    const denied = new ForbiddenException(
+      'You cannot manage an account with more access than your own',
+    );
+    const caller = await this.assertCanManageTenantStaff(
+      BigInt(user.id),
+      tenantId,
+      'Only a tenant admin can manage accounts for that tenant',
+      STAFF_MANAGE_PERMISSION,
+    );
+    if (!caller.isTenantAdmin) {
+      for (const membership of target.memberships) {
+        if (membership.statusId !== ACTIVE_MEMBERSHIP_STATUS_ID) continue;
+        try {
+          await this.assertRoleWithinOwnAccess(membership.roleId, {
+            userId: user.id,
+            roleId: caller.ownRoleId,
+            tenantId,
+          });
+        } catch (error) {
+          throw error instanceof ForbiddenException ? denied : error;
+        }
+      }
+    }
+    return targetId;
+  }
 
   async getStaffUsers(query: StaffUserListQuerySchema, user: AuthUser) {
     if (!user?.id) {
       throw new UnauthorizedException('Authentication required');
     }
 
+    await this.assertCanViewStaff(user);
     const tenantId = this.resolveListTenantId(query.tenant_id, user);
     const status = query.status?.trim();
     const { page, limit } = query;
@@ -132,6 +253,27 @@ export class StaffUsersService {
     };
   }
 
+  /** Staff accounts and roles are for those who manage staff or roles. */
+  private async assertCanViewStaff(user: AuthUser | undefined): Promise<void> {
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    if (user.isSuperAdmin) return;
+    const subject = {
+      userId: user.id,
+      roleId: user.roleId,
+      tenantId: user.tenantId,
+    };
+    if (
+      !(await hasPermission(this.db, subject, STAFF_MANAGE_PERMISSION)) &&
+      !(await hasPermission(this.db, subject, 'role.manage'))
+    ) {
+      throw new ForbiddenException(
+        `Missing permission: ${STAFF_MANAGE_PERMISSION}`,
+      );
+    }
+  }
+
   /** Whether POST /staff-users would accept this user for their own tenant (drives the Add button). */
   private async canCreateStaff(user: AuthUser): Promise<boolean> {
     try {
@@ -165,12 +307,13 @@ export class StaffUsersService {
     const creatorId = user.id;
 
     const tenantId = this.resolveCreateTenantId(payload, user, cookieTenantId);
-    const { isPlatformSuperAdmin } = await this.assertCanManageTenantStaff(
-      BigInt(creatorId),
-      tenantId,
-      undefined,
-      STAFF_MANAGE_PERMISSION,
-    );
+    const { isPlatformSuperAdmin, isTenantAdmin, ownRoleId } =
+      await this.assertCanManageTenantStaff(
+        BigInt(creatorId),
+        tenantId,
+        undefined,
+        STAFF_MANAGE_PERMISSION,
+      );
 
     // Only a platform super admin may create a user without a tenant.
     if (tenantId !== null) {
@@ -196,6 +339,14 @@ export class StaffUsersService {
       tenantId,
       isPlatformSuperAdmin,
     );
+    // `staff.manage` alone must not hand out more access than its holder has.
+    if (!isPlatformSuperAdmin && !isTenantAdmin) {
+      await this.assertRoleWithinOwnAccess(roleId, {
+        userId: creatorId,
+        roleId: ownRoleId,
+        tenantId: tenantId!,
+      });
+    }
     const branchId = await this.resolveBranchId(payload.branch_id, tenantId);
 
     const passwordHash = await bcrypt.hash(
@@ -261,6 +412,7 @@ export class StaffUsersService {
       throw new UnauthorizedException('Authentication required');
     }
 
+    await this.assertCanViewStaff(user);
     const tenantId = this.resolveListTenantId(query.tenant_id, user);
     const name = query.name?.trim();
 
@@ -283,6 +435,7 @@ export class StaffUsersService {
   }
 
   async getRole(id: number, user: AuthUser) {
+    await this.assertCanViewStaff(user);
     const role = await this.findVisibleRole(BigInt(id), user);
     return this.toRoleItem(role);
   }
@@ -600,7 +753,11 @@ export class StaffUsersService {
     deniedMessage = 'Only a tenant admin can create staff for that tenant',
     /** A tenant user holding this permission on their role also passes. */
     permission?: string,
-  ): Promise<{ isPlatformSuperAdmin: boolean }> {
+  ): Promise<{
+    isPlatformSuperAdmin: boolean;
+    isTenantAdmin: boolean;
+    ownRoleId: bigint | null;
+  }> {
     const creator = await this.db.staffUser.findUnique({
       where: { id: creatorId },
       include: {
@@ -633,7 +790,9 @@ export class StaffUsersService {
         membership.role.tenantId === null &&
         membership.role.name.toLowerCase() === PLATFORM_SUPER_ADMIN_ROLE_NAME,
     );
-    let isTenantAdmin =
+    const ownRoleId =
+      activeMemberships.find((m) => m.tenantId === tenantId)?.roleId ?? null;
+    const isTenantAdmin =
       tenantId !== null &&
       activeMemberships.some(
         (membership) =>
@@ -642,9 +801,10 @@ export class StaffUsersService {
       );
 
     // Or the permission, from the role or from a granted feature.
+    let hasGrant = false;
     if (!isPlatformSuperAdmin && !isTenantAdmin && permission && tenantId) {
       const own = activeMemberships.find((m) => m.tenantId === tenantId);
-      isTenantAdmin =
+      hasGrant =
         own !== undefined &&
         (await hasPermission(
           this.db,
@@ -656,10 +816,10 @@ export class StaffUsersService {
     if (!isPlatformSuperAdmin && tenantId === null) {
       throw new BadRequestException('Tenant is required');
     }
-    if (!isPlatformSuperAdmin && !isTenantAdmin) {
+    if (!isPlatformSuperAdmin && !isTenantAdmin && !hasGrant) {
       throw new ForbiddenException(deniedMessage);
     }
-    return { isPlatformSuperAdmin };
+    return { isPlatformSuperAdmin, isTenantAdmin, ownRoleId };
   }
 
   private async assertTenantExists(
@@ -717,6 +877,59 @@ export class StaffUsersService {
       );
     }
     return role.id;
+  }
+
+  /**
+   * Every permission the role carries (its own and its screens', as the company
+   * sees them) must be held by the caller. Tenant Admin is refused outright:
+   * the role's name alone unlocks role management.
+   */
+  private async assertRoleWithinOwnAccess(
+    roleId: bigint,
+    creator: { userId: string; roleId: bigint | null; tenantId: bigint },
+  ): Promise<void> {
+    const { tenantId } = creator;
+    const role = await this.db.role.findUniqueOrThrow({
+      where: { id: roleId },
+      select: {
+        name: true,
+        rolePermissions: { select: { permission: { select: { code: true } } } },
+        roleFeatures: { select: { featureId: true } },
+        tenantOverrides: {
+          where: { tenantId },
+          select: { featureId: true, isGranted: true },
+        },
+      },
+    });
+    const denied = new ForbiddenException(
+      'You cannot assign a role with more access than your own',
+    );
+    if (role.name.trim().toLowerCase() === TENANT_ADMIN_ROLE_NAME) {
+      throw denied;
+    }
+
+    const screens = await this.db.features.findMany({
+      where: {
+        id: {
+          in: applyOverrides(
+            role.roleFeatures.map((g) => g.featureId),
+            role.tenantOverrides,
+          ),
+        },
+        status: FEATURE_STATUS_ACTIVE,
+        permissionCode: { not: null },
+      },
+      select: { permissionCode: true },
+    });
+    const codes = new Set([
+      ...role.rolePermissions.map((p) => p.permission.code),
+      ...screens.map((f) => f.permissionCode!),
+    ]);
+    for (const code of codes) {
+      if (!(await hasPermission(this.db, creator, code))) {
+        throw denied;
+      }
+    }
   }
 
   private async resolveBranchId(

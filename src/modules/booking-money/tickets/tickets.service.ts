@@ -11,6 +11,7 @@ import { TicketSigner } from '../common/ticket-signer.js';
 
 /** Trip statuses a passenger can still board in. */
 const BOARDABLE_TRIP_STATUSES = new Set(['OPEN', 'CLOSED', 'BOARDING']);
+const SHORT_TICKET_NO = /^TKT-\d{6}-\d{6}$/;
 
 const TICKET_SELECT = {
   id: true,
@@ -41,6 +42,13 @@ const TICKET_SELECT = {
 
 type TicketRow = Prisma.TicketGetPayload<{ select: typeof TICKET_SELECT }>;
 
+function qrMatches(
+  row: { qrCodePayload: string | null; qrSignature: string | null },
+  qr: string,
+): boolean {
+  return qr === `${row.qrCodePayload}.${row.qrSignature}`;
+}
+
 @Injectable()
 export class TicketsService {
   constructor(
@@ -53,9 +61,17 @@ export class TicketsService {
    * Public check of a ticket: the signature is verified and the current state
    * reported. Only the trip and seat are shown, never traveler details.
    */
-  async verify(ticketNo: string) {
+  async verify(ticketNo: string, qr?: string) {
     const row = await this.find(ticketNo);
-    return this.view(row);
+    const {
+      qr_code_payload: _payload,
+      qr_signature: _signature,
+      id: _id,
+      tenant_id: _tenant,
+      booking_item_id: _item,
+      ...view
+    } = this.view(row);
+    return { ...view, ...(qr && { qr_matches: qrMatches(row, qr) }) };
   }
 
   /** Staff scan at the gate: an ISSUED ticket becomes USED and its item BOARDED. */
@@ -63,6 +79,7 @@ export class TicketsService {
     user: AuthUser | undefined,
     ticketNo: string,
     tenantHeader?: string,
+    qr?: string,
   ) {
     const caller = await this.ops.resolveCaller(
       user,
@@ -76,6 +93,13 @@ export class TicketsService {
     }
     if (!this.signatureOk(row)) {
       throw new ConflictException('Ticket signature is not valid');
+    }
+    if (qr && !qrMatches(row, qr)) {
+      throw new ConflictException('The scanned code does not match the ticket');
+    }
+    // Old numbers were short enough to guess, so they need the code itself.
+    if (!qr && SHORT_TICKET_NO.test(row.ticketNo)) {
+      throw new ConflictException('Scan the QR code to board this ticket');
     }
     const [issuedId, usedId, itemActiveId, itemBoardedId] = await Promise.all([
       this.ops.idOf('TICKET_STATUS', 'ISSUED'),

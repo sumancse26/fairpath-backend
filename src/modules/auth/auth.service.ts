@@ -8,6 +8,8 @@ import bcrypt from 'bcryptjs';
 import { TokenService } from '@nestjs/authentication';
 import { DatabaseService } from '../../database/database.service.js';
 import { TtlCache } from '../../common/utils/ttl-cache.js';
+import { LoginAttempts } from './login-attempts.js';
+import { matchTotp, openTotpSecret } from './totp.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type {
   AuthTokensResponse,
@@ -30,7 +32,13 @@ const PLATFORM_SUPER_ADMIN_ROLE_ID = 1n;
  */
 const DEFAULT_USER_CACHE_TTL_MS = 5_000;
 
-const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+/**
+ * Account-wide ceiling across all addresses. The everyday lock is per
+ * (email, IP) in `LoginAttempts`, so this only stops distributed guessing.
+ */
+const MAX_FAILED_LOGIN_ATTEMPTS = 50;
+/** The password was right and the account wants its authenticator code. */
+const MFA_REQUIRED_STATUS = 428;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
 /**
@@ -42,9 +50,11 @@ const TIMING_DUMMY_HASH =
 
 @Injectable()
 export class AuthService {
-  private readonly userCache = new TtlCache<string, AuthUser | null>(
-    Number(process.env.AUTH_USER_CACHE_TTL_MS ?? DEFAULT_USER_CACHE_TTL_MS),
-  );
+  private readonly attempts = new LoginAttempts();
+  private readonly userCache = new TtlCache<
+    string,
+    { user: AuthUser; validFrom: number } | null
+  >(Number(process.env.AUTH_USER_CACHE_TTL_MS ?? DEFAULT_USER_CACHE_TTL_MS));
 
   constructor(
     private readonly db: DatabaseService,
@@ -52,7 +62,16 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto, ip?: string): Promise<AuthTokensResponse> {
-    const user = await this.authenticate(dto);
+    // Checked before the account is looked up: unknown emails behave the same.
+    const key = `${dto.email.trim().toLowerCase()}|${ip ?? ''}`;
+    if (this.attempts.isLocked(key)) {
+      throw new HttpException(
+        'Too many failed attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const user = await this.authenticate(dto, key);
+    this.attempts.clear(key);
 
     await this.db.staffUser.update({
       where: { id: user.id },
@@ -121,15 +140,40 @@ export class AuthService {
    * Resolves the user behind a verified token; `null` when no longer valid.
    * Runs on every authenticated request, so results are cached briefly.
    */
-  async validateUserById(id: string): Promise<AuthUser | null> {
+  async validateUserById(
+    id: string,
+    issuedAtSeconds?: number,
+  ): Promise<AuthUser | null> {
     try {
-      return await this.userCache.getOrLoad(id, async () => {
+      const entry = await this.userCache.getOrLoad(id, async () => {
         const user = await this.loadActiveUser(BigInt(id));
-        return user ? this.toAuthUser(user) : null;
+        return user
+          ? {
+              user: this.toAuthUser(user),
+              validFrom: Math.floor(
+                (user.sessionsValidFrom?.getTime() ?? 0) / 1000,
+              ),
+            }
+          : null;
       });
+      if (!entry) return null;
+      if (issuedAtSeconds !== undefined && issuedAtSeconds < entry.validFrom) {
+        return null;
+      }
+      return entry.user;
     } catch {
       return null;
     }
+  }
+
+  /** Signs a user out everywhere, access tokens included. */
+  async endSessions(userId: string): Promise<void> {
+    await this.db.staffUser.update({
+      where: { id: BigInt(userId) },
+      data: { sessionsValidFrom: new Date() },
+    });
+    await this.tokenService.revokeAll(userId);
+    this.userCache.delete(userId);
   }
 
   /** The user if they exist, are active and can sign in; otherwise `null`. */
@@ -157,38 +201,70 @@ export class AuthService {
    * Order matters: the password is checked before the account state is
    * revealed, and unknown emails cost the same as wrong passwords.
    */
-  private async authenticate(dto: LoginDto): Promise<StaffUserRecord> {
+  private async authenticate(
+    dto: LoginDto,
+    key: string,
+  ): Promise<StaffUserRecord> {
     const email = dto.email.trim().toLowerCase();
     const user = await this.findStaffUser({ email });
 
     if (!user?.passwordHash) {
       await bcrypt.compare(dto.password, TIMING_DUMMY_HASH);
+      this.attempts.fail(key);
       throw new UnauthorizedException('Invalid email or password');
     }
-
-    this.assertNotLocked(user);
 
     const passwordMatches = await bcrypt.compare(
       dto.password,
       user.passwordHash,
     );
-    if (!passwordMatches) {
-      await this.recordFailedLogin(user.id);
+    // An account at the ceiling answers like a wrong password.
+    const locked = (user.lockedUntil?.getTime() ?? 0) > Date.now();
+    if (!passwordMatches || locked) {
+      this.attempts.fail(key);
+      if (!locked) await this.recordFailedLogin(user.id);
       throw new UnauthorizedException('Invalid email or password');
     }
 
     if (!this.isActive(user)) {
       throw new UnauthorizedException('Account is inactive or suspended');
     }
+    if (user.mfaEnabled) {
+      await this.assertSecondFactor(user, dto.code, key);
+    }
     return user;
   }
 
-  private assertNotLocked(user: StaffUserRecord): void {
-    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+  /** Each code works once; wrong ones count as failed sign-ins. */
+  private async assertSecondFactor(
+    user: StaffUserRecord,
+    code: string | undefined,
+    key: string,
+  ): Promise<void> {
+    if (!code) {
       throw new HttpException(
-        'Too many failed attempts. Try again later.',
-        HttpStatus.TOO_MANY_REQUESTS,
+        'Enter the code from your authenticator app',
+        MFA_REQUIRED_STATUS,
       );
+    }
+    const step = user.mfaSecret
+      ? matchTotp(openTotpSecret(user.mfaSecret), code)
+      : null;
+    const used =
+      step !== null &&
+      (
+        await this.db.staffUser.updateMany({
+          where: {
+            id: user.id,
+            OR: [{ mfaLastStep: null }, { mfaLastStep: { lt: BigInt(step) } }],
+          },
+          data: { mfaLastStep: BigInt(step) },
+        })
+      ).count === 1;
+    if (!used) {
+      this.attempts.fail(key);
+      await this.recordFailedLogin(user.id);
+      throw new UnauthorizedException('That code is not correct');
     }
   }
 

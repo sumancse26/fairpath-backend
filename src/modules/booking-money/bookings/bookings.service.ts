@@ -10,6 +10,7 @@ import { DatabaseService } from '../../../database/database.service.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import type { CustomerPrincipal } from '../../customers-integration/customer-auth/customer-auth.constants.js';
 import {
+  DEFAULT_BOOKING_PAYMENT_TTL_MINUTES,
   OperationsAccessService,
   type Caller,
 } from '../../operations-allocation/common/operations-access.service.js';
@@ -691,6 +692,7 @@ export class BookingsService {
         discountValue: true,
         minCartAmount: true,
         maxDiscount: true,
+        maxRedemptions: true,
         startAt: true,
         endAt: true,
         discountType: { select: { code: true } },
@@ -716,7 +718,34 @@ export class BookingsService {
       );
     }
     // Bookings on different trips do not share a trip lock.
-    await this.ops.lock(tx, `promo:${promo.id}:${hold.profileId}`);
+    await this.ops.lock(tx, `promo:${promo.id}`);
+    if (promo.maxRedemptions !== null) {
+      const ttl = await this.ops.numberSetting(
+        tenantId,
+        'BOOKING_PAYMENT_TTL_MINUTES',
+        DEFAULT_BOOKING_PAYMENT_TTL_MINUTES,
+      );
+      // Abandoned and cancelled bookings must not use up the cap.
+      const total = await tx.promoRedemption.count({
+        where: {
+          promoId: promo.id,
+          booking: {
+            OR: [
+              { status: { code: { notIn: ['HELD', 'CANCELLED', 'EXPIRED'] } } },
+              {
+                status: { code: 'HELD' },
+                createdAt: { gt: new Date(Date.now() - ttl * 60_000) },
+              },
+            ],
+          },
+        },
+      });
+      if (total >= promo.maxRedemptions) {
+        throw new UnprocessableEntityException(
+          `Promo code ${code} has been fully used`,
+        );
+      }
+    }
     const used = await tx.promoRedemption.count({
       where: { promoId: promo.id, profileId: hold.profileId },
     });

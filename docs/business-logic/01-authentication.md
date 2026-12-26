@@ -12,7 +12,8 @@ Source: `src/modules/auth`
 2. The password is checked **before** the account state is revealed.
 3. Wrong email or password → `401 Invalid email or password`.
 4. If the account is inactive or suspended → `401 Account is inactive or suspended`.
-5. **Lockout:** 5 failed attempts lock the account for **15 minutes**. While locked → `429 Too many failed attempts. Try again later.` The counter resets when the lock starts.
+5. **Lockout:** 5 failures for one email **from one address** block that pair for **15 minutes** → `429`, for unknown emails too. Kept in memory, per server. A much higher account-wide limit (50) stops guessing spread over many addresses; an account at that limit answers like a wrong password.
+5a. **Two-step verification** (when the account has it on): a correct password without `code` → `428`; a wrong or already used code → `401`. Nothing is issued until the code passes.
 6. On success the user gets an access token and a refresh token, set as cookies (`access_token`, `refresh_token`) plus profile cookies (`user_id`, `role`, `role_id`, `tenant_id`).
 
 The user's **primary scope** is their first active membership: tenant, branch and role. A membership with no tenant is a platform-level membership (Super Admin).
@@ -45,6 +46,12 @@ Revokes the refresh token. Idempotent: logging out twice is fine.
 > **Purpose:** Tell the website who is signed in and what role they hold.
 
 Returns the profile. Because every request needs the user, the loaded user is cached for **5 seconds** (`AUTH_USER_CACHE_TTL_MS`, set to 0 to disable). A suspension therefore takes effect within about 5 seconds; refresh checks the database directly.
+
+## Own password and two-step verification
+
+- `POST /auth/change-password` needs the current password and ends every session, including the current one.
+- `GET /auth/mfa`, `POST /auth/mfa/setup` (password), `POST /auth/mfa/confirm` (code), `POST /auth/mfa/disable` (password + code). TOTP, 6 digits, 30 s. Optional per account; there are no recovery codes, so a lost phone needs an administrator to reset it.
+- The secret is encrypted with `DATA_ENCRYPTION_KEY` (falls back to `JWT_SECRET`). Changing that key locks out enrolled users.
 
 ## Navigation menu (`GET /auth/nav-menus`)
 

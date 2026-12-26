@@ -56,6 +56,7 @@ describe('customer vs staff authentication', () => {
   let staffToken: string;
   let customerToken: string;
   const profileLookup = vi.fn();
+  const sessionLookup = vi.fn().mockResolvedValue({ id: 1n });
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -84,7 +85,10 @@ describe('customer vs staff authentication', () => {
         },
         {
           provide: DatabaseService,
-          useValue: { customerProfile: { findFirst: profileLookup } },
+          useValue: {
+            customerProfile: { findFirst: profileLookup },
+            customerSession: { findFirst: sessionLookup },
+          },
         },
       ],
     }).compile();
@@ -112,6 +116,11 @@ describe('customer vs staff authentication', () => {
     request(app.getHttpServer())
       .get(path)
       .set(token ? { Authorization: `Bearer ${token}` } : {});
+
+  it('refuses a customer token whose session was signed out', async () => {
+    sessionLookup.mockResolvedValueOnce(null);
+    expect((await get('/customer-only', customerToken)).status).toBe(401);
+  });
 
   it('lets a customer token into a customer route', async () => {
     const res = await get('/customer-only', customerToken);

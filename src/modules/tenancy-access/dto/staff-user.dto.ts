@@ -1,20 +1,10 @@
 import { z } from 'zod';
+import { staffPasswordSchema } from '../../auth/dto/password.js';
 
 export const createStaffUserSchema = z.object({
   id: z.number().nullable().optional(),
   email: z.email().min(5, 'Email is required'),
-  // bcrypt only uses the first 72 bytes, so longer input adds no security.
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(72, 'Password must be at most 72 characters')
-    .refine(
-      (value) => Buffer.byteLength(value, 'utf8') <= 72,
-      'Password is too long (non-English characters take more than one byte)',
-    )
-    .regex(/[a-z]/, 'Password needs a lowercase letter')
-    .regex(/[A-Z]/, 'Password needs an uppercase letter')
-    .regex(/\d/, 'Password needs a digit'),
+  password: staffPasswordSchema,
   phone: z.string().min(11, 'Phone is required'),
   full_name: z.string().min(3, 'Name is required'),
   // Optional for platform super admins (platform-level user); required for everyone else (enforced in the service).
@@ -71,3 +61,13 @@ export const updateRoleSchema = z.object({
 export type UpdateRoleSchema = z.infer<typeof updateRoleSchema>;
 
 export const roleIdParamSchema = z.coerce.number().int().min(1);
+
+export const staffUserIdParamSchema = z.coerce.number().int().min(1);
+export const setStaffStatusSchema = z.object({
+  status: z.enum(['ACTIVE', 'SUSPENDED']),
+});
+export type SetStaffStatusSchema = z.infer<typeof setStaffStatusSchema>;
+export const resetStaffPasswordSchema = z.object({
+  password: staffPasswordSchema,
+});
+export type ResetStaffPasswordSchema = z.infer<typeof resetStaffPasswordSchema>;

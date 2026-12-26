@@ -212,6 +212,9 @@ export class PaymentsService {
       );
     }
 
+    if (dto.return_url) {
+      await this.assertOwnReturnUrl(dto.return_url, tenantId);
+    }
     await this.bkashPayments.recheckPending(booking.id);
 
     // Nothing to collect (a promo covered it all): settle on the spot.
@@ -376,6 +379,44 @@ export class PaymentsService {
       },
       { timeout: 30_000 },
     );
+  }
+
+  /**
+   * The gateway sends the payer's browser here, so only our own site or the
+   * operator's verified domain: anything else would be a phishing redirect.
+   */
+  private async assertOwnReturnUrl(
+    returnUrl: string,
+    tenantId: bigint,
+  ): Promise<void> {
+    const url = new URL(returnUrl);
+    const own = (
+      this.config.get<string>('FRONTEND_URL') ||
+      (this.config.get<string>('NODE_ENV') === 'production'
+        ? ''
+        : 'http://localhost:3000')
+    )
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .some((value) => new URL(value).origin === url.origin);
+    if (own) return;
+    const domain =
+      url.protocol === 'https:'
+        ? await this.db.salesDomain.findFirst({
+            where: {
+              tenantId,
+              isVerified: true,
+              domainName: { equals: url.hostname, mode: 'insensitive' },
+            },
+            select: { id: true },
+          })
+        : null;
+    if (!domain) {
+      throw new UnprocessableEntityException(
+        'return_url must be a page of this site',
+      );
+    }
   }
 
   /**

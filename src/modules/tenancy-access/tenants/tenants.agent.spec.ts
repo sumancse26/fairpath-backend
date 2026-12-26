@@ -52,6 +52,9 @@ describe('TenantsService - Agents', () => {
       tenant: { findUnique: vi.fn() },
       branch: { findUnique: vi.fn() },
       lookupDtl: { findFirst: vi.fn(), findUnique: vi.fn() },
+      // The tenant admin's role carries agent.manage.
+      rolePermission: { findFirst: vi.fn().mockResolvedValue({ roleId: 2n }) },
+      tenantRoleFeatures: { findFirst: vi.fn().mockResolvedValue(null) },
       agent: {
         findFirst: vi.fn(),
         findUnique: vi.fn(),
@@ -308,6 +311,43 @@ describe('TenantsService - Agents', () => {
         name: 'Sylhet Agent',
         status: 'ACTIVE',
       });
+    });
+
+    const editAsBranchManager = (agentBranch: bigint | null) => {
+      mockDb.tenant.findUnique.mockResolvedValue({ id: 1n });
+      mockDb.branch.findUnique.mockResolvedValue({ id: 10n, tenantId: 1n });
+      mockDb.agent.findUnique.mockResolvedValue({
+        id: 50n,
+        tenantId: 1n,
+        statusId: 11n,
+        branchId: agentBranch,
+      });
+      mockDb.agent.findFirst.mockResolvedValue(null);
+      mockDb.agent.update.mockResolvedValue({
+        id: 50n,
+        tenantId: 1n,
+        name: 'Karim Travels',
+        status: { code: 'ACTIVE' },
+      });
+      return service.createAgent({ ...validPayload, id: 50 }, undefined, {
+        ...tenantUser,
+        branchId: '10',
+      });
+    };
+
+    it.each([
+      ['of another branch', 11n],
+      ['with no branch', null],
+    ])('refuses a branch manager an agent %s', async (_, branch) => {
+      await expect(editAsBranchManager(branch)).rejects.toThrow(
+        'your own branch',
+      );
+      expect(mockDb.agent.update).not.toHaveBeenCalled();
+    });
+
+    it('lets a branch manager edit an agent of their branch', async () => {
+      await editAsBranchManager(10n);
+      expect(mockDb.agent.update).toHaveBeenCalled();
     });
 
     it('updates an existing agent when id is provided', async () => {

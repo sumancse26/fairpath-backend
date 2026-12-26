@@ -10,11 +10,13 @@ A ticket is issued per seat when a booking is confirmed. Each has a unique **tic
 
 > **Purpose:** Let anyone check a ticket is genuine without exposing passenger details.
 
-Checks the signature and reports the **current state**. Shows only trip and seat — **never traveler details**.
+Checks the signature and reports the **current state**. Shows only trip and seat — **never traveler details**, and never the QR payload or signature. With `?qr=<scanned text>` it also answers `qr_matches`.
 
 ## Board (`POST /tickets/:ticketNo/board`)
 
 > **Purpose:** Mark a passenger as boarded exactly once and block invalid or duplicate scans.
+
+The body may carry `{ "qr": "<scanned text>" }`, which must match the ticket. Ticket numbers issued before the long random format (six digits) can only be boarded with it.
 
 Permission `booking.board`. A staff scan at the gate: an **ISSUED** ticket becomes **USED** and its booking item **BOARDED**.
 

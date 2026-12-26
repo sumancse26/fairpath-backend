@@ -22,6 +22,6 @@ export class JwtAuthProvider extends JwtBearerProvider<AuthUser> {
     if (!claims.sub || claims.typ === 'customer') {
       return null;
     }
-    return this.authService.validateUserById(claims.sub);
+    return this.authService.validateUserById(claims.sub, claims.iat);
   }
 }

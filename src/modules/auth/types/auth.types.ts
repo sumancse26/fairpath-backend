@@ -45,6 +45,9 @@ export interface StaffMembershipRecord {
 }
 
 export interface StaffUserRecord {
+  mfaEnabled?: boolean;
+  mfaSecret?: string | null;
+  sessionsValidFrom?: Date | null;
   id: bigint;
   email: string | null;
   phone: string | null;

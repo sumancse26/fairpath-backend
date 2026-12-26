@@ -18,6 +18,7 @@ import type {
 } from '../dto/tenant.dto.js';
 import type { AuthUser } from '../../auth/types/auth.types.js';
 import { DatabaseService } from '../../../database/database.service.js';
+import { hasPermission } from '../feature-access/effective-access.js';
 
 const TENANT_STATUS_LOOKUP_ID = 1;
 const PAYMENT_MODEL_LOOKUP_ID = 2;
@@ -355,6 +356,19 @@ export class TenantsService {
     user?: AuthUser,
   ) {
     const tenantId = this.resolveBranchTenantId(cookieTenantId, user);
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    if (
+      !user.isSuperAdmin &&
+      !(await hasPermission(
+        this.db,
+        { userId: user.id, roleId: user.roleId, tenantId: user.tenantId },
+        'branch.manage',
+      ))
+    ) {
+      throw new ForbiddenException('Missing permission: branch.manage');
+    }
 
     const tenant = await this.db.tenant.findUnique({
       where: { id: tenantId },
@@ -530,6 +544,17 @@ export class TenantsService {
     const email = payload.email?.trim().toLowerCase() || null;
 
     const existingAgent = await this.findAgentForUpdate(payload.id, tenantId);
+    // A branch manager may only edit agents already in their branch.
+    if (
+      existingAgent &&
+      scope.branchId !== null &&
+      !scope.isSuperAdmin &&
+      existingAgent.branchId !== scope.branchId
+    ) {
+      throw new ForbiddenException(
+        'You can only manage agents of your own branch',
+      );
+    }
     await this.assertAgentIsUnique(tenantId, name, email, existingAgent?.id);
 
     const statusId =
@@ -575,6 +600,18 @@ export class TenantsService {
   ) {
     const { page, limit, skip } = this.paginate(query, DEFAULT_PAGE_SIZE);
     const scope = await this.resolveMembershipScope(user, cookieTenantId);
+    // Operations Managers manage agents by role; others need the permission.
+    if (
+      !scope.isSuperAdmin &&
+      scope.roleId !== ROLE_OPERATIONS_MANAGER_ID &&
+      !(await hasPermission(
+        this.db,
+        { userId: user!.id, roleId: user!.roleId, tenantId: user!.tenantId },
+        'agent.manage',
+      ))
+    ) {
+      throw new ForbiddenException('Missing permission: agent.manage');
+    }
 
     const where: {
       tenantId?: bigint;
@@ -880,7 +917,7 @@ export class TenantsService {
 
     const agent = await this.db.agent.findUnique({
       where: { id: BigInt(agentId) },
-      select: { id: true, tenantId: true, statusId: true },
+      select: { id: true, tenantId: true, statusId: true, branchId: true },
     });
     if (!agent) {
       throw new NotFoundException(`Agent ${agentId} not found`);

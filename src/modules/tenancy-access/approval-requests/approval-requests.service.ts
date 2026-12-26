@@ -104,6 +104,11 @@ export class ApprovalRequestsService {
     if (scope.tenantId !== null) {
       where.tenantId = scope.tenantId;
     }
+    // Reviewers see every request; those who only raise them see their own.
+    if (!(await this.hasPermission(scope, PERMISSION_REVIEW))) {
+      await this.assertPermission(scope, PERMISSION_REQUEST);
+      where.makerId = BigInt(scope.userId);
+    }
     if (query.status) {
       const statusId = await this.findLookupId(
         'APPROVAL_STATUS',
@@ -155,6 +160,9 @@ export class ApprovalRequestsService {
   /** Active staff who hold `approval.review` in the scoped tenant. */
   async listCheckers(cookieTenantId?: string, user?: AuthUser) {
     const scope = await this.resolveScope(user, cookieTenantId);
+    if (!(await this.hasPermission(scope, PERMISSION_REVIEW))) {
+      await this.assertPermission(scope, PERMISSION_REQUEST);
+    }
 
     const memberships = await this.db.membership.findMany({
       where: {

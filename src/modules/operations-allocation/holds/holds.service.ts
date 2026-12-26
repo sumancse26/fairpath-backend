@@ -13,6 +13,7 @@ import type { CustomerPrincipal } from '../../customers-integration/customer-aut
 import { paginated, parseSort } from '../../registries-rules/common/list.js';
 import { RegistryAccessService } from '../../registries-rules/common/registry-access.service.js';
 import {
+  DEFAULT_BOOKING_PAYMENT_TTL_MINUTES,
   OperationsAccessService,
   type Caller,
 } from '../common/operations-access.service.js';
@@ -25,6 +26,8 @@ import {
 
 const DEFAULT_HOLD_TTL_MINUTES = 10;
 const DEFAULT_MAX_SEATS = 4;
+/** Unpaid holds and bookings one customer may have open at once. */
+const DEFAULT_MAX_OPEN_RESERVATIONS = 3;
 const IDEMPOTENCY_HOURS = 24;
 
 const HOLD_SELECT = {
@@ -174,6 +177,9 @@ export class HoldsService {
           return replay;
         }
 
+        if (caller.kind === 'customer') {
+          await this.assertReservationQuota(tx, tenantId, caller.profileId);
+        }
         await this.ops.lockTrip(tx, tripId);
         await this.ops.expireHolds(tx, tripId);
 
@@ -386,6 +392,53 @@ export class HoldsService {
         });
       }
     });
+  }
+
+  /**
+   * Stops one customer from blocking a whole trip without paying. Locked per
+   * profile: the trip lock does not cover requests for different trips.
+   */
+  private async assertReservationQuota(
+    tx: Prisma.TransactionClient,
+    tenantId: bigint,
+    profileId: bigint,
+  ): Promise<void> {
+    await this.ops.lock(tx, `reserve:${tenantId}:${profileId}`);
+    const [limit, ttlMinutes] = await Promise.all([
+      this.ops.numberSetting(
+        tenantId,
+        'MAX_OPEN_RESERVATIONS_PER_CUSTOMER',
+        DEFAULT_MAX_OPEN_RESERVATIONS,
+      ),
+      this.ops.numberSetting(
+        tenantId,
+        'BOOKING_PAYMENT_TTL_MINUTES',
+        DEFAULT_BOOKING_PAYMENT_TTL_MINUTES,
+      ),
+    ]);
+    const [holds, unpaid] = await Promise.all([
+      tx.hold.count({
+        where: {
+          tenantId,
+          profileId,
+          status: { code: 'ACTIVE' },
+          expiresAt: { gt: new Date() },
+        },
+      }),
+      tx.booking.count({
+        where: {
+          tenantId,
+          customerProfileId: profileId,
+          status: { code: 'HELD' },
+          createdAt: { gt: new Date(Date.now() - ttlMinutes * 60_000) },
+        },
+      }),
+    ]);
+    if (holds + unpaid >= limit) {
+      throw new ConflictException(
+        'You have too many unpaid reservations. Pay or release one first',
+      );
+    }
   }
 
   /** The customer profile a hold belongs to: a customer's own, or the one staff name (if any). */

@@ -123,6 +123,32 @@ describe('ApprovalRequestsService', () => {
     service = new ApprovalRequestsService(mockDb);
   });
 
+  describe('who sees which requests', () => {
+    const listed = async (...permissions: string[]) => {
+      grantedPermissions = new Set(permissions);
+      mockDb.approvalRequest.count.mockResolvedValue(0);
+      mockDb.approvalRequest.findMany.mockResolvedValue([]);
+      await service.list(
+        { page: 1, limit: 20, sort: 'id:desc' },
+        '1',
+        baseUser,
+      );
+      return mockDb.approvalRequest.findMany.mock.calls[0][0].where;
+    };
+
+    it('shows someone who only raises requests their own', async () => {
+      expect(await listed('approval.request')).toMatchObject({ makerId: 10n });
+    });
+
+    it('shows a reviewer all of them', async () => {
+      expect(await listed('approval.review')).not.toHaveProperty('makerId');
+    });
+
+    it('refuses someone with neither permission', async () => {
+      await expect(listed()).rejects.toThrow(ForbiddenException);
+    });
+  });
+
   describe('DTO schemas', () => {
     it('rejects unknown action types', () => {
       expect(

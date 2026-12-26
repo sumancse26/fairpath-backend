@@ -83,6 +83,9 @@ export type CompleteRefundDto = z.infer<typeof completeRefundSchema>;
 // ----------------------------------------------------------------- tickets
 
 export const ticketNoSchema = z.string().trim().min(1).max(50);
+/** The text of the scanned QR: `payload.signature`. */
+export const ticketQrSchema = z.string().trim().max(2000).optional();
+export const boardTicketSchema = z.object({ qr: ticketQrSchema }).optional();
 
 // ------------------------------------------------------------ cancellation
 

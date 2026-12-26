@@ -28,6 +28,13 @@ import {
   type UpdateRoleSchema,
 } from '../dto/staff-user.dto.js';
 import { StaffUsersService } from './staff-users.service.js';
+import {
+  resetStaffPasswordSchema,
+  setStaffStatusSchema,
+  staffUserIdParamSchema,
+  type ResetStaffPasswordSchema,
+  type SetStaffStatusSchema,
+} from '../dto/staff-user.dto.js';
 
 @Controller('staff-users')
 export class StaffUsersController {
@@ -56,6 +63,38 @@ export class StaffUsersController {
       user,
       cookieTenantId,
     );
+  }
+
+  @Patch(':id/status')
+  @ResponseMessage('Account status updated')
+  async setStatus(
+    @Param('id', { schema: staffUserIdParamSchema }) id: number,
+    @Body({ schema: setStaffStatusSchema }) payload: SetStaffStatusSchema,
+    @CurrentUser() user: AuthUser,
+  ) {
+    await this.staffUsersService.setStatus(id, payload.status, user);
+  }
+
+  @Post(':id/reset-password')
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Password reset. The user has been signed out')
+  async resetPassword(
+    @Param('id', { schema: staffUserIdParamSchema }) id: number,
+    @Body({ schema: resetStaffPasswordSchema })
+    payload: ResetStaffPasswordSchema,
+    @CurrentUser() user: AuthUser,
+  ) {
+    await this.staffUsersService.resetPassword(id, payload.password, user);
+  }
+
+  @Post(':id/reset-mfa')
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Two-step verification reset')
+  async resetMfa(
+    @Param('id', { schema: staffUserIdParamSchema }) id: number,
+    @CurrentUser() user: AuthUser,
+  ) {
+    await this.staffUsersService.resetMfa(id, user);
   }
 
   @Get('roles')

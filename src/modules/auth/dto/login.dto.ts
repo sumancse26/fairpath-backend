@@ -12,6 +12,8 @@ export const loginSchema = z.object({
     .string()
     .min(1, 'Password is required')
     .max(128, 'Password is too long'),
+  // Asked for only when the account has two-step verification.
+  code: z.string().trim().max(10).optional(),
 });
 
 export type LoginDto = z.infer<typeof loginSchema>;

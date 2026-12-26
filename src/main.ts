@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import { AppModule, ObserveInstrument } from './app.module.js';
+import { trustedClientIp } from './common/utils/client-ip.js';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -30,6 +31,17 @@ async function bootstrap() {
     );
   } else if (isProduction) {
     app.set('trust proxy', 1);
+  }
+
+  // The web frontend calls on behalf of its visitors: with the shared secret it
+  // may say who they are, so limits and audit logs are per visitor.
+  const proxySecret = config.get<string>('BACKEND_PROXY_SECRET');
+  if (proxySecret) {
+    app.use(trustedClientIp(proxySecret));
+  } else if (isProduction) {
+    new Logger('Bootstrap').warn(
+      'BACKEND_PROXY_SECRET is not set: everyone behind the web frontend shares one rate limit',
+    );
   }
 
   app.disable('x-powered-by');
