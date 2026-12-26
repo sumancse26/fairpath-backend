@@ -148,3 +148,47 @@ export function toUnit(u: UnitRow) {
     version: u.version,
   };
 }
+
+export const MAX_SEARCH_CANDIDATES = 500;
+
+/** Trips on sale on a date that call at both places; `rideBetween` checks the order. */
+export function onSaleWhere(
+  openStatusId: bigint,
+  date: Date,
+  originIds: bigint[],
+  destinationIds: bigint[],
+) {
+  return {
+    statusId: openStatusId,
+    departureDate: date,
+    AND: [
+      { tripStops: { some: { locationId: { in: originIds } } } },
+      { tripStops: { some: { locationId: { in: destinationIds } } } },
+    ],
+  } satisfies Prisma.TripWhereInput;
+}
+
+/**
+ * Where a passenger boards and leaves this trip, or null when it runs the other
+ * way or has already left the origin: nothing there can be sold.
+ */
+export function rideBetween<
+  S extends { seq: number; locationId: bigint; scheduledDep: Date | null },
+>(stops: S[], originIds: bigint[], destinationIds: bigint[]) {
+  const ordered = [...stops].sort((a, b) => a.seq - b.seq);
+  const from = ordered.find((s) => originIds.includes(s.locationId));
+  const to = ordered.find(
+    (s) => destinationIds.includes(s.locationId) && from && s.seq > from.seq,
+  );
+  const gone =
+    !!from?.scheduledDep && from.scheduledDep.getTime() <= Date.now();
+  return from && to && !gone ? { from, to } : null;
+}
+
+export function freeQty(u: {
+  capacity: number;
+  heldQty: number;
+  soldQty: number;
+}): number {
+  return u.capacity - u.heldQty - u.soldQty;
+}

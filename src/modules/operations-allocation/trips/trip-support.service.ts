@@ -13,6 +13,7 @@ import { OperationsAccessService } from '../common/operations-access.service.js'
 import {
   TRIP_SELECT,
   TRIP_WITH_LAYOUT,
+  freeQty,
   stopSpan,
   tripContext,
   type Caller,
@@ -70,6 +71,46 @@ export class TripSupportService {
       poolId: { in: pools },
       OR: [{ branchId: null }, ...(branchId !== null ? [{ branchId }] : [])],
     };
+  }
+
+  /** Free seats and the lowest fare per trip, counting only seats the caller could hold. */
+  async seatStats(tripIds: bigint[], caller: Caller) {
+    const stats = new Map<
+      bigint,
+      { seats: number; priceFrom: bigint | null; currencyId: bigint }
+    >();
+    if (tripIds.length === 0) {
+      return stats;
+    }
+    const sums = await this.db.tripUnit.groupBy({
+      by: ['tripId', 'currencyId'],
+      where: {
+        tripId: { in: tripIds },
+        status: { code: 'AVAILABLE' },
+        ...(await this.holdableFilter(caller)),
+      },
+      _sum: { capacity: true, heldQty: true, soldQty: true },
+      _min: { currentPrice: true },
+    });
+    for (const s of sums) {
+      const before = stats.get(s.tripId);
+      const price = s._min.currentPrice;
+      const lower =
+        before?.priceFrom != null &&
+        (price == null || before.priceFrom < price);
+      stats.set(s.tripId, {
+        seats:
+          (before?.seats ?? 0) +
+          freeQty({
+            capacity: s._sum.capacity ?? 0,
+            heldQty: s._sum.heldQty ?? 0,
+            soldQty: s._sum.soldQty ?? 0,
+          }),
+        priceFrom: lower ? before.priceFrom : price,
+        currencyId: lower ? before.currencyId : s.currencyId,
+      });
+    }
+    return stats;
   }
 
   /** Expires holds and applies due quota releases on trips that need it. */

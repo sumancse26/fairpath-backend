@@ -42,11 +42,20 @@ const TICKET_SELECT = {
 
 type TicketRow = Prisma.TicketGetPayload<{ select: typeof TICKET_SELECT }>;
 
+/** The text a ticket's QR code carries. */
+export function qrText(payload: string, signature: string): string {
+  return `${payload}.${signature}`;
+}
+
 function qrMatches(
   row: { qrCodePayload: string | null; qrSignature: string | null },
   qr: string,
 ): boolean {
-  return qr === `${row.qrCodePayload}.${row.qrSignature}`;
+  return (
+    row.qrCodePayload !== null &&
+    row.qrSignature !== null &&
+    qr === qrText(row.qrCodePayload, row.qrSignature)
+  );
 }
 
 @Injectable()

@@ -24,8 +24,6 @@ import {
   type HoldListQuery,
 } from '../dto/operations.dto.js';
 
-const DEFAULT_HOLD_TTL_MINUTES = 10;
-const DEFAULT_MAX_SEATS = 4;
 /** Unpaid holds and bookings one customer may have open at once. */
 const DEFAULT_MAX_OPEN_RESERVATIONS = 3;
 const IDEMPOTENCY_HOURS = 24;
@@ -102,6 +100,57 @@ export class HoldsService {
     return paginated(rows.map(toHold), total, page, limit);
   }
 
+  /** A customer's own hold with its seats and locked prices, for checkout. */
+  async details(user: CustomerPrincipal, id: number) {
+    const hold = await this.db.hold.findFirst({
+      where: {
+        id: BigInt(id),
+        tenantId: user.tenantId,
+        profileId: user.profileId,
+      },
+      select: {
+        id: true,
+        tenantId: true,
+        tripId: true,
+        expiresAt: true,
+        status: { select: { code: true } },
+        holdItems: {
+          orderBy: { tripUnitId: 'asc' },
+          select: {
+            lockedPrice: true,
+            currency: { select: { code: true } },
+            tripUnit: {
+              select: {
+                unitLabel: true,
+                eligibilityLock: { select: { code: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!hold) {
+      throw new NotFoundException(`Hold ${id} not found`);
+    }
+    const expiresIn = Math.max(
+      0,
+      Math.floor(((hold.expiresAt?.getTime() ?? 0) - Date.now()) / 1000),
+    );
+    return {
+      id: Number(hold.id),
+      tenant_id: Number(hold.tenantId),
+      trip_id: Number(hold.tripId),
+      status: hold.status.code,
+      expires_in: hold.status.code === 'ACTIVE' ? expiresIn : 0,
+      seats: hold.holdItems.map((item) => ({
+        label: item.tripUnit.unitLabel,
+        price: Number(item.lockedPrice),
+        currency: item.currency.code,
+        eligibility: item.tripUnit.eligibilityLock?.code ?? null,
+      })),
+    };
+  }
+
   /**
    * Places an atomic hold on seats of one trip. The units are read `FOR
    * UPDATE` under the trip's inventory lock, so two buyers can never hold the
@@ -130,22 +179,13 @@ export class HoldsService {
     const profileId = await this.holdProfile(caller, dto, tenantId);
 
     const unitIds = [...new Set(dto.unit_ids)].map(BigInt);
-    const maxSeats = await this.ops.numberSetting(
-      tenantId,
-      'MAX_SEATS_PER_BOOKING',
-      DEFAULT_MAX_SEATS,
-    );
+    const { maxSeats, holdMinutes: ttlMinutes } =
+      await this.ops.holdLimits(tenantId);
     if (unitIds.length > maxSeats) {
       throw new UnprocessableEntityException(
         `At most ${maxSeats} seats can be held at once`,
       );
     }
-    const ttlMinutes = await this.ops.numberSetting(
-      tenantId,
-      'HOLD_TTL_MINUTES',
-      DEFAULT_HOLD_TTL_MINUTES,
-    );
-
     const [activeId, channelId, spanTypeId, visiblePools, statusIds] =
       await Promise.all([
         this.ops.idOf('HOLD_STATUS', 'ACTIVE'),

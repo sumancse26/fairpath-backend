@@ -40,6 +40,9 @@ import {
   TRIP_WITH_LAYOUT,
   toStop,
   toTrip,
+  MAX_SEARCH_CANDIDATES,
+  onSaleWhere,
+  rideBetween,
 } from './trip-shared.js';
 import { TripSupportService } from './trip-support.service.js';
 import {
@@ -54,8 +57,6 @@ const SORT_FIELDS = {
   trip_code: 'tripCode',
   created_at: 'createdAt',
 };
-
-const MAX_SEARCH_CANDIDATES = 500;
 
 @Injectable()
 export class TripsService {
@@ -199,8 +200,7 @@ export class TripsService {
 
     const candidates = await this.db.trip.findMany({
       where: {
-        statusId: openId,
-        departureDate: parseDate(query.date),
+        ...onSaleWhere(openId, parseDate(query.date), [origin], [destination]),
         ...(caller.tenantId !== undefined && { tenantId: caller.tenantId }),
         ...(query.offering_id !== undefined && {
           offeringSnapshot: {
@@ -208,10 +208,6 @@ export class TripsService {
             equals: query.offering_id,
           },
         }),
-        AND: [
-          { tripStops: { some: { locationId: origin } } },
-          { tripStops: { some: { locationId: destination } } },
-        ],
       },
       select: {
         ...TRIP_SELECT,
@@ -229,44 +225,14 @@ export class TripsService {
       take: MAX_SEARCH_CANDIDATES,
     });
 
-    const now = Date.now();
     const served = candidates.flatMap((t) => {
-      const from = t.tripStops.find((s) => s.locationId === origin);
-      const to = t.tripStops.find((s) => s.locationId === destination);
-      // Skip trips that already left the origin: nothing there can be sold.
-      const gone = !!from?.scheduledDep && from.scheduledDep.getTime() <= now;
-      return from && to && from.seq < to.seq && !gone
-        ? [{ trip: t, from, to }]
-        : [];
+      const ride = rideBetween(t.tripStops, [origin], [destination]);
+      return ride ? [{ trip: t, ...ride }] : [];
     });
     await this.support.settleTrips(served.map((s) => s.trip));
-
-    const poolFilter = await this.support.holdableFilter(caller);
-    const tripIds = served.map((s) => s.trip.id);
-    const sums =
-      tripIds.length === 0
-        ? []
-        : await this.db.tripUnit.groupBy({
-            by: ['tripId'],
-            where: {
-              tripId: { in: tripIds },
-              status: { code: 'AVAILABLE' },
-              ...poolFilter,
-            },
-            _sum: { capacity: true, heldQty: true, soldQty: true },
-            _min: { currentPrice: true },
-          });
-    const stats = new Map(
-      sums.map((s) => [
-        s.tripId,
-        {
-          seats:
-            (s._sum.capacity ?? 0) -
-            (s._sum.heldQty ?? 0) -
-            (s._sum.soldQty ?? 0),
-          priceFrom: s._min.currentPrice,
-        },
-      ]),
+    const stats = await this.support.seatStats(
+      served.map((s) => s.trip.id),
+      caller,
     );
 
     const matches = served

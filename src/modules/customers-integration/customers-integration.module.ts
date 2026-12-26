@@ -41,6 +41,7 @@ import { WebhooksService } from './webhooks/webhooks.service.js';
     { provide: OtpStore, useClass: InMemoryOtpStore },
     { provide: OtpSender, useClass: EmailOtpSender },
   ],
-  exports: [CustomerAuthService],
+  // The token providers are needed wherever a customer route is declared.
+  exports: [CustomerAuthService, CustomerTokenService],
 })
 export class CustomersIntegrationModule {}

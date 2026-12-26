@@ -31,7 +31,7 @@ import {
 
 const IDEMPOTENCY_HOURS = 24;
 
-const BOOKING_SELECT = {
+export const BOOKING_SELECT = {
   id: true,
   tenantId: true,
   customerProfileId: true,
@@ -66,7 +66,7 @@ const ITEM_SELECT = {
   status: { select: { code: true } },
 } satisfies Prisma.BookingItemSelect;
 
-const PRICE_LINE_SELECT = {
+export const PRICE_LINE_SELECT = {
   id: true,
   tenantId: true,
   bookingId: true,
@@ -79,7 +79,7 @@ const PRICE_LINE_SELECT = {
   componentType: { select: { code: true } },
 } satisfies Prisma.BookingPriceLineSelect;
 
-const TRAVELER_SELECT = {
+export const TRAVELER_SELECT = {
   id: true,
   tenantId: true,
   bookingId: true,
@@ -91,7 +91,7 @@ const TRAVELER_SELECT = {
   nationality: { select: { code: true } },
 } satisfies Prisma.TravelerSelect;
 
-const TICKET_SELECT = {
+export const TICKET_SELECT = {
   id: true,
   tenantId: true,
   bookingItemId: true,
@@ -102,7 +102,7 @@ const TICKET_SELECT = {
   status: { select: { code: true } },
 } satisfies Prisma.TicketSelect;
 
-const PAYMENT_SELECT = {
+export const PAYMENT_SELECT = {
   id: true,
   tenantId: true,
   bookingId: true,
@@ -235,40 +235,10 @@ export class BookingsService {
     });
     return {
       booking: toBooking(row),
-      travelers: row.travelers.map((t) => ({
-        id: Number(t.id),
-        tenant_id: Number(t.tenantId),
-        booking_id: Number(t.bookingId),
-        type: t.type.code,
-        name: t.name,
-        gender: t.gender.code,
-        date_of_birth: t.dateOfBirth?.toISOString().slice(0, 10) ?? null,
-        nationality: t.nationality.code,
-        seat_label: t.seatLabel,
-      })),
+      travelers: row.travelers.map(toTraveler),
       items: row.bookingItems.map(toItem),
-      tickets: tickets.map((t) => ({
-        id: Number(t.id),
-        tenant_id: Number(t.tenantId),
-        booking_item_id: Number(t.bookingItemId),
-        ticket_no: t.ticketNo,
-        qr_code_payload: t.qrCodePayload,
-        qr_signature: t.qrSignature,
-        status: t.status.code,
-        issued_at: t.issuedAt?.toISOString() ?? null,
-      })),
-      payments: row.payments.map((p) => ({
-        id: Number(p.id),
-        tenant_id: Number(p.tenantId),
-        booking_id: Number(p.bookingId),
-        payment_method: p.paymentMethod.code,
-        gateway_provider: p.gatewayProvider.code,
-        gateway_txn_id: p.gatewayTxnId,
-        amount: Number(p.amount),
-        currency: p.currency.code,
-        status: p.status.code,
-        idempotency_key: p.idempotencyKey,
-      })),
+      tickets: tickets.map(toTicket),
+      payments: row.payments.map(toPayment),
     };
   }
 
@@ -782,6 +752,54 @@ export function toBooking(r: BookingRow) {
     rule_versions: r.ruleVersions ?? {},
     notes: r.notes,
     created_at: r.createdAt.toISOString(),
+  };
+}
+
+export function toTraveler(
+  t: Prisma.TravelerGetPayload<{ select: typeof TRAVELER_SELECT }>,
+) {
+  return {
+    id: Number(t.id),
+    tenant_id: Number(t.tenantId),
+    booking_id: Number(t.bookingId),
+    type: t.type.code,
+    name: t.name,
+    gender: t.gender.code,
+    date_of_birth: t.dateOfBirth?.toISOString().slice(0, 10) ?? null,
+    nationality: t.nationality.code,
+    seat_label: t.seatLabel,
+  };
+}
+
+export function toTicket(
+  t: Prisma.TicketGetPayload<{ select: typeof TICKET_SELECT }>,
+) {
+  return {
+    id: Number(t.id),
+    tenant_id: Number(t.tenantId),
+    booking_item_id: Number(t.bookingItemId),
+    ticket_no: t.ticketNo,
+    qr_code_payload: t.qrCodePayload,
+    qr_signature: t.qrSignature,
+    status: t.status.code,
+    issued_at: t.issuedAt?.toISOString() ?? null,
+  };
+}
+
+export function toPayment(
+  p: Prisma.PaymentGetPayload<{ select: typeof PAYMENT_SELECT }>,
+) {
+  return {
+    id: Number(p.id),
+    tenant_id: Number(p.tenantId),
+    booking_id: Number(p.bookingId),
+    payment_method: p.paymentMethod.code,
+    gateway_provider: p.gatewayProvider.code,
+    gateway_txn_id: p.gatewayTxnId,
+    amount: Number(p.amount),
+    currency: p.currency.code,
+    status: p.status.code,
+    idempotency_key: p.idempotencyKey,
   };
 }
 

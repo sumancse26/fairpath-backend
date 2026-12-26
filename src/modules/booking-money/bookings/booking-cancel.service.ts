@@ -260,16 +260,9 @@ export class BookingCancelService {
           );
         }
         for (const item of picked) {
-          const tripStatus = item.trip?.status.code ?? '';
-          // A trip the operator cancelled can always be cancelled off (and is
-          // refunded in full below); otherwise only before departure.
-          if (
-            item.trip &&
-            tripStatus !== 'CANCELLED' &&
-            !PRE_DEPARTURE_STATUSES.has(tripStatus)
-          ) {
+          if (item.trip && !isCancellableTrip(item.trip.status.code)) {
             throw new ConflictException(
-              `Trip is ${tripStatus}; the booking can no longer be cancelled`,
+              `Trip is ${item.trip.status.code}; the booking can no longer be cancelled`,
             );
           }
         }
@@ -328,60 +321,21 @@ export class BookingCancelService {
               'No captured payment found for this booking',
             );
           }
-          const rules = await tx.rule.findMany({
-            where: {
-              ruleType: { code: 'REFUND' },
-              isActive: true,
-              OR: [{ tenantId: tenantId }, { tenantId: null }],
-              AND: [
-                {
-                  OR: [{ validFrom: null }, { validFrom: { lte: new Date() } }],
-                },
-                { OR: [{ validTo: null }, { validTo: { gte: new Date() } }] },
-              ],
-            },
-            select: {
-              id: true,
-              tenantId: true,
-              productTypeId: true,
-              priority: true,
-              condition: true,
-              action: true,
-            },
-          });
+          const rules = await refundRules(tx, tenantId);
           const cart = booking.bookingItems.reduce(
             (s, i) => s + Number(i.totalAmount),
             0,
           );
-          const discount = booking.bookingPriceLines
-            .filter((l) => l.componentType.code === 'DISCOUNT')
-            .reduce((s, l) => s - Number(l.totalAmount), 0);
+          const discount = discountOf(booking.bookingPriceLines);
           let taxShare = 0;
           const notes = new Set<string>();
           for (const item of picked) {
-            const departure =
-              item.trip?.tripStops[0]?.scheduledDep ??
-              (item.trip?.departureDate
-                ? new Date(
-                    `${item.trip.departureDate.toISOString().slice(0, 10)}T00:00:00Z`,
-                  )
-                : null);
-            const hours = departure
-              ? (departure.getTime() - Date.now()) / 3_600_000
-              : 0;
-            // The operator cancelled the trip: the customer gets everything back.
-            const rule =
-              item.trip && item.trip.status.code !== 'CANCELLED'
-                ? pickRefundRule(
-                    rules as RefundRule[],
-                    { hours_before_departure: hours },
-                    tenantId,
-                    item.trip.productTypeId,
-                  )
-                : null;
-            const { percent, nonRefundable } = deductionOf(rule);
-            const paid = itemPaid(Number(item.totalAmount), cart, discount);
-            const refund = refundOf(paid, percent);
+            const { refund, percent, nonRefundable, hours } = quoteItem(
+              item,
+              { cart, discount },
+              rules,
+              tenantId,
+            );
             refundByItem.set(item.id, refund);
             refundTotal += refund;
             const itemTax = booking.bookingPriceLines
@@ -398,16 +352,8 @@ export class BookingCancelService {
           }
           reasonNote = [...notes].join('; ');
 
-          const refundedSoFar = await tx.refund.aggregate({
-            // Refunds still being sent, or failed and owed, use up room too.
-            where: {
-              paymentId: payment.id,
-              status: { code: { in: ['REQUESTED', 'PROCESSED', 'FAILED'] } },
-            },
-            _sum: { amount: true },
-          });
-          const room =
-            Number(payment.amount) - Number(refundedSoFar._sum.amount ?? 0n);
+          const refundedSoFar = await refundedAmount(tx, payment.id);
+          const room = Number(payment.amount) - refundedSoFar;
           refundTotal = Math.min(refundTotal, Math.max(0, room));
 
           viaGateway = !['IN_APP_WALLET', 'COUNTER_CASH'].includes(
@@ -458,7 +404,7 @@ export class BookingCancelService {
                 taxShare: Math.min(taxShare, refundTotal),
               }),
             });
-            const total = Number(refundedSoFar._sum.amount ?? 0n) + refundTotal;
+            const total = refundedSoFar + refundTotal;
             await tx.payment.update({
               where: { id: payment.id },
               data: {
@@ -604,6 +550,68 @@ export class BookingCancelService {
     return result;
   }
 
+  /**
+   * What cancelling the whole booking now would do, without changing anything.
+   * Same rules as `cancel`; the amount holds only for the moment asked.
+   */
+  async preview(
+    tenantId: bigint,
+    bookingId: bigint,
+  ): Promise<{ allowed: boolean; refund_amount: number }> {
+    const no = { allowed: false, refund_amount: 0 };
+    const activeId = await this.ops.idOf('BOOKING_ITEM_STATUS', 'ACTIVE');
+    const booking = await this.db.booking.findFirst({
+      where: { id: bookingId, tenantId },
+      select: {
+        status: { select: { code: true } },
+        bookingItems: {
+          select: { statusId: true, ...QUOTE_ITEM_SELECT },
+          orderBy: { id: 'asc' },
+        },
+        bookingPriceLines: {
+          select: {
+            totalAmount: true,
+            componentType: { select: { code: true } },
+          },
+        },
+      },
+    });
+    const status = booking?.status.code;
+    if (!booking || (status !== 'HELD' && status !== 'CONFIRMED')) {
+      return no;
+    }
+    const active = booking.bookingItems.filter((i) => i.statusId === activeId);
+    if (
+      active.length === 0 ||
+      active.some((i) => i.trip && !isCancellableTrip(i.trip.status.code))
+    ) {
+      return no;
+    }
+    if (status === 'HELD') {
+      return { allowed: true, refund_amount: 0 };
+    }
+    const payment = await this.db.payment.findFirst({
+      where: refundablePayment(bookingId),
+      orderBy: { id: 'desc' },
+      select: { id: true, amount: true },
+    });
+    if (!payment) {
+      return no;
+    }
+    const rules = await refundRules(this.db, tenantId);
+    const amounts = {
+      cart: booking.bookingItems.reduce((s, i) => s + Number(i.totalAmount), 0),
+      discount: discountOf(booking.bookingPriceLines),
+    };
+    const total = active.reduce(
+      (s, i) => s + quoteItem(i, amounts, rules, tenantId).refund,
+      0,
+    );
+    const room =
+      Number(payment.amount) - (await refundedAmount(this.db, payment.id));
+    return { allowed: true, refund_amount: Math.min(total, Math.max(0, room)) };
+  }
+
   private async profileOf(
     tx: Prisma.TransactionClient,
     bookingId: bigint,
@@ -663,6 +671,118 @@ export function refundablePayment(bookingId: bigint): Prisma.PaymentWhereInput {
       },
     },
   };
+}
+
+const QUOTE_ITEM_SELECT = {
+  totalAmount: true,
+  trip: {
+    select: {
+      productTypeId: true,
+      departureDate: true,
+      status: { select: { code: true } },
+      tripStops: {
+        select: { scheduledDep: true },
+        orderBy: { seq: 'asc' },
+        take: 1,
+      },
+    },
+  },
+} satisfies Prisma.BookingItemSelect;
+
+type QuoteItem = Prisma.BookingItemGetPayload<{
+  select: typeof QUOTE_ITEM_SELECT;
+}>;
+
+/**
+ * A trip the operator cancelled can always be cancelled off (and is refunded in
+ * full); otherwise only before departure.
+ */
+function isCancellableTrip(status: string): boolean {
+  return status === 'CANCELLED' || PRE_DEPARTURE_STATUSES.has(status);
+}
+
+/** The active REFUND rules that may apply to this operator. */
+async function refundRules(
+  db: Prisma.TransactionClient,
+  tenantId: bigint,
+): Promise<RefundRule[]> {
+  const rows = await db.rule.findMany({
+    where: {
+      ruleType: { code: 'REFUND' },
+      isActive: true,
+      OR: [{ tenantId }, { tenantId: null }],
+      AND: [
+        { OR: [{ validFrom: null }, { validFrom: { lte: new Date() } }] },
+        { OR: [{ validTo: null }, { validTo: { gte: new Date() } }] },
+      ],
+    },
+    select: {
+      id: true,
+      tenantId: true,
+      productTypeId: true,
+      priority: true,
+      condition: true,
+      action: true,
+    },
+  });
+  return rows as RefundRule[];
+}
+
+function discountOf(
+  lines: { totalAmount: unknown; componentType: { code: string } }[],
+): number {
+  return lines
+    .filter((l) => l.componentType.code === 'DISCOUNT')
+    .reduce((s, l) => s - Number(l.totalAmount), 0);
+}
+
+/** The refund of one item if it were cancelled now. */
+function quoteItem(
+  item: QuoteItem,
+  amounts: { cart: number; discount: number },
+  rules: RefundRule[],
+  tenantId: bigint,
+) {
+  const departure =
+    item.trip?.tripStops[0]?.scheduledDep ??
+    (item.trip?.departureDate
+      ? new Date(
+          `${item.trip.departureDate.toISOString().slice(0, 10)}T00:00:00Z`,
+        )
+      : null);
+  const hours = departure ? (departure.getTime() - Date.now()) / 3_600_000 : 0;
+  // The operator cancelled the trip: the customer gets everything back.
+  const rule =
+    item.trip && item.trip.status.code !== 'CANCELLED'
+      ? pickRefundRule(
+          rules,
+          { hours_before_departure: hours },
+          tenantId,
+          item.trip.productTypeId,
+        )
+      : null;
+  const { percent, nonRefundable } = deductionOf(rule);
+  const paid = itemPaid(
+    Number(item.totalAmount),
+    amounts.cart,
+    amounts.discount,
+  );
+  return { refund: refundOf(paid, percent), percent, nonRefundable, hours };
+}
+
+/** Refunds still being sent, or failed and owed, use up room too. */
+async function refundedAmount(
+  db: Prisma.TransactionClient,
+  paymentId: bigint,
+): Promise<number> {
+  const sum = await db.refund.aggregate({
+    where: {
+      paymentId,
+      status: { code: { in: ['REQUESTED', 'PROCESSED', 'FAILED'] } },
+    },
+    _sum: { amount: true },
+  });
+  return Number(sum._sum.amount ?? 0n);
 }
 
 /** A refund to send to a provider once the cancellation has committed. */

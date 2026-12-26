@@ -14,7 +14,11 @@ import { sendOtpSchema, verifyOtpSchema } from '../dto/otp.dto.js';
 const email = 'rahim.ahmed@example.com';
 const now = new Date('2026-12-02T10:00:00Z');
 const hints = { apiKey: 'pk_live_1' };
-const ACTIVE_TENANT = { id: 1n, name: 'Greenline Paribahan', status: 'ACTIVE' as const };
+const ACTIVE_TENANT = {
+  id: 1n,
+  name: 'Greenline Paribahan',
+  status: 'ACTIVE' as const,
+};
 
 function build() {
   const sender = { send: vi.fn().mockResolvedValue(undefined) };
@@ -250,12 +254,14 @@ describe('InMemoryOtpStore', () => {
     const store = new InMemoryOtpStore(2);
     expect(store.issue('a', { ...opts, codeHash: 'h1', now: 0 }).ok).toBe(true);
     expect(store.issue('b', { ...opts, codeHash: 'h2', now: 0 }).ok).toBe(true);
-    expect(store.issue('c', { ...opts, codeHash: 'h3', now: 0 }).ok).toBe(false);
+    expect(store.issue('c', { ...opts, codeHash: 'h3', now: 0 }).ok).toBe(
+      false,
+    );
     expect(store.issue('a', { ...opts, codeHash: 'h4', now: 1 }).ok).toBe(true);
     // Once the window has passed, old entries are purged and room frees up.
-    expect(
-      store.issue('c', { ...opts, codeHash: 'h5', now: 400_000 }).ok,
-    ).toBe(true);
+    expect(store.issue('c', { ...opts, codeHash: 'h5', now: 400_000 }).ok).toBe(
+      true,
+    );
   });
 
   it('treats a hash of a different length as a wrong guess, not a crash', () => {
@@ -269,7 +275,9 @@ describe('InMemoryOtpStore', () => {
 
 describe('otp schemas', () => {
   it('accepts an email and normalises its case and spacing', () => {
-    expect(sendOtpSchema.parse({ email: '  Rahim.Ahmed@Example.COM ' })).toEqual({
+    expect(
+      sendOtpSchema.parse({ email: '  Rahim.Ahmed@Example.COM ' }),
+    ).toEqual({
       email: 'rahim.ahmed@example.com',
     });
   });
@@ -305,7 +313,9 @@ describe('customer-auth mismatches', () => {
   it('does not send anything when the tenant cannot be resolved', async () => {
     const ctx = build();
     ctx.tenants.resolve.mockRejectedValueOnce(new Error('no tenant'));
-    await expect(ctx.service.sendOtp({ email }, {})).rejects.toThrow('no tenant');
+    await expect(ctx.service.sendOtp({ email }, {})).rejects.toThrow(
+      'no tenant',
+    );
     expect(ctx.sender.send).not.toHaveBeenCalled();
   });
 
@@ -326,7 +336,11 @@ describe('customer-auth mismatches', () => {
   });
 
   describe('suspended tenant (read-only)', () => {
-    const SUSPENDED = { id: 1n, name: 'Greenline Paribahan', status: 'SUSPENDED' as const };
+    const SUSPENDED = {
+      id: 1n,
+      name: 'Greenline Paribahan',
+      status: 'SUSPENDED' as const,
+    };
 
     it('refuses new customers before any email is sent', async () => {
       const ctx = build();
@@ -369,7 +383,9 @@ describe('customer signing key', () => {
   it('refuses a customer key equal to the staff key', () => {
     const same = 'k'.repeat(40);
     expect(() =>
-      customerSigningKey(cfg({ JWT_SECRET: same, CUSTOMER_JWT_SECRET: ` ${same} ` })),
+      customerSigningKey(
+        cfg({ JWT_SECRET: same, CUSTOMER_JWT_SECRET: ` ${same} ` }),
+      ),
     ).toThrow(/must differ/);
   });
 
@@ -378,5 +394,48 @@ describe('customer signing key', () => {
     const key = customerSigningKey(cfg({ JWT_SECRET: staff }));
     expect(key).not.toBe(staff);
     expect(key).toHaveLength(64);
+  });
+});
+
+describe('CustomerAuthService.switchTenant', () => {
+  const customer = { identityId: 12345n, tenantId: 1n, profileId: 9876n };
+  const expiresAt = new Date('2026-12-09T10:00:00Z');
+
+  function setup(current: unknown = { id: 7n, expiresAt }) {
+    const ctx = build();
+    const db = ctx.db as any;
+    db.customerSession.findFirst = vi.fn().mockResolvedValue(current);
+    db.customerSession.deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    db.customerIdentity.findUnique = vi.fn().mockResolvedValue(ctx.identity);
+    db.$transaction = vi.fn().mockResolvedValue([]);
+    ctx.tenants.resolve.mockResolvedValue({ ...ACTIVE_TENANT, id: 2n });
+    return { ...ctx, db };
+  }
+
+  it('replaces the session without extending it', async () => {
+    const { service, db } = setup();
+
+    const { token } = await service.switchTenant(customer, 'old', 2);
+
+    expect(db.customerSession.create).toHaveBeenCalledWith({
+      data: {
+        identityId: 12345n,
+        tenantId: 2n,
+        tokenHash: CustomerTokenService.hash(token),
+        expiresAt,
+      },
+    });
+    expect(db.customerSession.deleteMany).toHaveBeenCalledWith({
+      where: { id: 7n },
+    });
+  });
+
+  it('refuses a token that has no session', async () => {
+    const { service, db } = setup(null);
+
+    await expect(service.switchTenant(customer, 'gone', 2)).rejects.toThrow(
+      'Please sign in again',
+    );
+    expect(db.customerSession.create).not.toHaveBeenCalled();
   });
 });

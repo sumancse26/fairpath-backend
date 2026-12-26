@@ -34,6 +34,7 @@ import { CrewManagementModule } from './modules/crew-management/crew-management.
 import { LocationsModule } from './modules/catalog/locations/locations.module.js';
 import { LookupsModule } from './modules/lookups/lookups.module.js';
 import { CustomersIntegrationModule } from './modules/customers-integration/customers-integration.module.js';
+import { MarketplaceModule } from './modules/marketplace/marketplace.module.js';
 import { RegistriesRulesModule } from './modules/registries-rules/registries-rules.module.js';
 
 const MIN_JWT_SECRET_LENGTH = 32;
@@ -117,6 +118,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     CrewManagementModule,
     LookupsModule,
     CustomersIntegrationModule,
+    MarketplaceModule,
     RegistriesRulesModule,
   ],
   controllers: [AppController, HealthController],

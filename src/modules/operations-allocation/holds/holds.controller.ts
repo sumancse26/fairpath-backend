@@ -45,6 +45,15 @@ export class HoldsController {
     return this.holds.list(user, query, tenantId);
   }
 
+  @Get(':id')
+  @ResponseMessage('Hold retrieved')
+  details(
+    @Param('id', { schema: idPathSchema }) id: number,
+    @CurrentUser() user: CustomerPrincipal,
+  ) {
+    return this.holds.details(user, id);
+  }
+
   @Post()
   @StaffOrCustomerAuth()
   @HttpCode(HttpStatus.CREATED)

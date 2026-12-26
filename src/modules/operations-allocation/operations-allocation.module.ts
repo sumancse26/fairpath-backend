@@ -43,5 +43,6 @@ import { TripsService } from './trips/trips.service.js';
     HoldsService,
     AllocationService,
   ],
+  exports: [OperationsAccessService, TripSupportService],
 })
 export class OperationsAllocationModule {}

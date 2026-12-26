@@ -180,6 +180,15 @@ export class OperationsAccessService {
 
   // ------------------------------------------------------------- settings
 
+  /** How many seats one hold may take and how long it lasts. */
+  async holdLimits(tenantId: bigint) {
+    const [maxSeats, holdMinutes] = await Promise.all([
+      this.numberSetting(tenantId, 'MAX_SEATS_PER_BOOKING', 4),
+      this.numberSetting(tenantId, 'HOLD_TTL_MINUTES', 10),
+    ]);
+    return { maxSeats, holdMinutes };
+  }
+
   /** A numeric tenant setting (scope TENANT), or `fallback` when unset or not a number. */
   async numberSetting(
     tenantId: bigint,

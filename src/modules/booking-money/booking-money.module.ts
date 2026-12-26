@@ -39,6 +39,7 @@ import { TicketsService } from './tickets/tickets.service.js';
  */
 @Module({
   imports: [DatabaseModule],
+  exports: [BookingCancelService],
   controllers: [
     BookingsController,
     PaymentsController,

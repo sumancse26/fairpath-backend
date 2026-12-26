@@ -4,6 +4,7 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  UnauthorizedException,
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -14,6 +15,7 @@ import type { SendOtpDto, VerifyOtpDto } from '../dto/otp.dto.js';
 import { OtpStore } from '../otp/otp.store.js';
 import { OtpSender } from '../otp/otp.sender.js';
 import { CustomerTokenService } from './customer-token.service.js';
+import type { CustomerPrincipal } from './customer-auth.constants.js';
 import {
   TenantResolver,
   type ResolvedTenant,
@@ -131,27 +133,15 @@ export class CustomerAuthService {
     }
 
     const identity = await this.findOrCreateIdentity(dto.email);
-    const profile = await this.db.customerProfile.upsert({
-      where: { tenantId_identityId: { tenantId, identityId: identity.id } },
-      update: {},
-      create: {
-        tenantId,
-        identityId: identity.id,
-        displayName: identity.fullName,
-        consentMarketing: false,
-        consentDataShare: false,
-      },
-    });
-
-    const token = this.tokens.issue(identity.id, tenantId, profile.id);
-    await this.db.customerSession.create({
-      data: {
-        identityId: identity.id,
-        tenantId,
-        tokenHash: CustomerTokenService.hash(token),
-        expiresAt: new Date(Date.now() + this.tokens.ttlMs),
-      },
-    });
+    const profile = await this.profileFor(tenantId, identity);
+    const session = this.newSession(
+      identity.id,
+      tenantId,
+      profile.id,
+      new Date(Date.now() + this.tokens.ttlMs),
+    );
+    await this.db.customerSession.create({ data: session.data });
+    const { token } = session;
 
     return {
       token,
@@ -173,6 +163,77 @@ export class CustomerAuthService {
         updated_at: profile.updatedAt.toISOString(),
       },
     };
+  }
+
+  /**
+   * Moves a signed-in customer to another operator: same person, that
+   * operator's profile. The new session ends when the old one would have, so
+   * switching never extends a login.
+   */
+  async switchTenant(
+    customer: CustomerPrincipal,
+    token: string,
+    tenantId: number,
+  ): Promise<{ token: string }> {
+    const tenant = await this.tenants.resolve({ tenantId: String(tenantId) });
+    const current = await this.db.customerSession.findFirst({
+      where: {
+        tokenHash: CustomerTokenService.hash(token),
+        identityId: customer.identityId,
+      },
+      select: { id: true, expiresAt: true },
+    });
+    const identity = await this.db.customerIdentity.findUnique({
+      where: { id: customer.identityId },
+      select: { id: true, email: true, fullName: true },
+    });
+    if (!current || !identity?.email) {
+      throw new UnauthorizedException('Please sign in again');
+    }
+    await this.assertCanSignIn(tenant, identity.email);
+
+    const profile = await this.profileFor(tenant.id, identity);
+    const session = this.newSession(
+      identity.id,
+      tenant.id,
+      profile.id,
+      current.expiresAt,
+    );
+    await this.db.$transaction([
+      this.db.customerSession.create({ data: session.data }),
+      this.db.customerSession.deleteMany({ where: { id: current.id } }),
+    ]);
+    return { token: session.token };
+  }
+
+  /** The person's profile with an operator, created with no consents on first use. */
+  private profileFor(
+    tenantId: bigint,
+    identity: { id: bigint; fullName: string },
+  ) {
+    return this.db.customerProfile.upsert({
+      where: { tenantId_identityId: { tenantId, identityId: identity.id } },
+      update: {},
+      create: {
+        tenantId,
+        identityId: identity.id,
+        displayName: identity.fullName,
+        consentMarketing: false,
+        consentDataShare: false,
+      },
+    });
+  }
+
+  /** A token and the session row that makes it valid. */
+  private newSession(
+    identityId: bigint,
+    tenantId: bigint,
+    profileId: bigint,
+    expiresAt: Date | null,
+  ) {
+    const token = this.tokens.issue(identityId, tenantId, profileId);
+    const tokenHash = CustomerTokenService.hash(token);
+    return { token, data: { identityId, tenantId, tokenHash, expiresAt } };
   }
 
   /** Ends one session; the token stops working at once. */
