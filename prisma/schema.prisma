@@ -1819,6 +1819,15 @@ model Payment {
   currencyId        BigInt    @map("currency_id")
   statusId          BigInt    @map("status_id") // PAYMENT_STATUS
   idempotencyKey    String    @map("idempotency_key") @db.VarChar(100)
+  /// Provider's capture reference needed for refunds (bKash trxID, SSLCommerz bank_tran_id).
+  gatewayRef        String?   @map("gateway_ref") @db.VarChar(100)
+  /// Where the customer's browser goes after the provider's checkout.
+  returnUrl         String?   @map("return_url") @db.VarChar(500)
+  /// When bKash execute was last attempted.
+  claimedAt         DateTime? @map("claimed_at") @db.Timestamptz(6)
+  /// Set while the provider may hold money we have not recorded.
+  nextCheckAt       DateTime? @map("next_check_at") @db.Timestamptz(6)
+  checkAttempts     Int       @default(0) @map("check_attempts")
   paymentMethod     LookupDtl @relation("lk_Payment_paymentMethod", fields: [paymentMethodId], references: [id])
   gatewayProvider   LookupDtl @relation("lk_Payment_gatewayProvider", fields: [gatewayProviderId], references: [id])
   status            LookupDtl @relation("lk_Payment_status", fields: [statusId], references: [id])
@@ -1832,7 +1841,18 @@ model Payment {
   @@index([statusId])
   @@index([paymentMethodId])
   @@index([currencyId])
+  @@index([gatewayTxnId])
+  @@index([nextCheckAt])
   @@map("payment")
+}
+
+/// Access tokens of payment providers that rate-limit issuing them (bKash). Encrypted.
+model GatewayToken {
+  gateway   String   @id @db.VarChar(30)
+  payload   String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("gateway_token")
 }
 
 model Refund {
@@ -1844,6 +1864,9 @@ model Refund {
   amount              BigInt
   reason              String?    @db.Text
   statusId            BigInt     @map("status_id") // REFUND_STATUS
+  /// When the refund was handed to the provider; it is never resent unchecked.
+  sentAt              DateTime?  @map("sent_at") @db.Timestamptz(6)
+  gatewayRefundRef    String?    @map("gateway_refund_ref") @db.VarChar(100)
   status              LookupDtl  @relation("lk_Refund_status", fields: [statusId], references: [id])
   tenant              Tenant     @relation("fk_129_refund_tenant_id", fields: [tenantId], references: [id])
   booking             Booking    @relation("fk_130_refund_booking_id", fields: [bookingId], references: [id])

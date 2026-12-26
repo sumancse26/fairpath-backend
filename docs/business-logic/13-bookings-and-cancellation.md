@@ -60,6 +60,6 @@ Whole booking, or some items. Needs `Idempotency-Key`.
 3. The rule's action gives a **deduction percentage**. No matching rule = **full refund**.
 4. Each item's paid amount = its total less its share of the discount. Refund = paid amount after deduction, **rounded down**.
 5. The refund is sent to the **original method**: an in-app wallet is credited back; a gateway is asked to refund.
-6. The refund is the last step, so nothing after it can roll back money already sent.
+6. A gateway refund is saved as **REQUESTED** and sent only after the cancellation is committed. It becomes **PROCESSED** when the provider confirms, **FAILED** if the provider refuses, and stays REQUESTED if the answer is unclear. It is sent once; after that the provider is only asked about it, and staff handle the rest (see 14).
 
 Cancelling and boarding take the same lock, so a passenger is never boarded and refunded at once.

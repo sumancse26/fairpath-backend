@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   HttpStatus,
@@ -29,6 +30,14 @@ import { PaymentsService } from './payments.service.js';
 @Controller('payments')
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
+
+  /** Customers cannot read `/lookups`, so the methods they may pick come from here. */
+  @Get('methods')
+  @StaffOrCustomerAuth()
+  @ResponseMessage('Payment methods retrieved successfully')
+  methods() {
+    return this.payments.onlineMethods();
+  }
 
   @Post('initiate')
   @StaffOrCustomerAuth()

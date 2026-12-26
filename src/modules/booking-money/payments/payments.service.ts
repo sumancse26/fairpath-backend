@@ -3,7 +3,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -22,17 +21,28 @@ import { RegistryAccessService } from '../../registries-rules/common/registry-ac
 import {
   GATEWAY_FOR_METHOD,
   IMMEDIATE_METHODS,
-  PaymentGateway,
 } from '../common/payment-gateway.js';
+import { PaymentGateways } from '../gateways/payment-gateways.js';
 import {
   idempotencyKeySchema,
   paymentWebhookSchema,
   type InitiatePaymentDto,
 } from '../dto/booking.dto.js';
+import { BkashCallbackService } from './bkash-callback.service.js';
 import { PaymentCaptureService } from './payment-capture.service.js';
 import { tripSellable, webhookAction } from './payment-rules.js';
 
 const IDEMPOTENCY_HOURS = 24;
+
+/** What a customer can pay with online. Nagad has no adapter yet. */
+const ONLINE_METHODS = [
+  'BKASH',
+  'ROCKET',
+  'CREDIT_CARD',
+  'DEBIT_CARD',
+  'NET_BANKING',
+  'IN_APP_WALLET',
+];
 
 const PAYMENT_SELECT = {
   id: true,
@@ -62,8 +72,26 @@ export class PaymentsService {
     private readonly access: RegistryAccessService,
     private readonly config: ConfigService,
     private readonly capture: PaymentCaptureService,
-    @Inject(PaymentGateway) private readonly gateway: PaymentGateway,
+    private readonly gateways: PaymentGateways,
+    private readonly bkashPayments: BkashCallbackService,
   ) {}
+
+  async onlineMethods() {
+    const rows = await this.db.lookupDtl.findMany({
+      where: {
+        isActive: true,
+        code: { in: ONLINE_METHODS },
+        lookupMst: { code: 'PAYMENT_METHOD' },
+      },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      select: { id: true, code: true, label: true },
+    });
+    return rows.map((r) => ({
+      id: Number(r.id),
+      code: r.code,
+      label: r.label,
+    }));
+  }
 
   /**
    * Starts a payment for a HELD booking. Gateway methods return a checkout
@@ -118,6 +146,12 @@ export class PaymentsService {
         currencyId: true,
         createdAt: true,
         customerProfileId: true,
+        customerProfile: {
+          select: {
+            displayName: true,
+            identity: { select: { email: true, phone: true } },
+          },
+        },
         currency: { select: { code: true } },
         status: { select: { code: true } },
         bookingItems: {
@@ -178,24 +212,29 @@ export class PaymentsService {
       );
     }
 
+    await this.bkashPayments.recheckPending(booking.id);
+
     // Nothing to collect (a promo covered it all): settle on the spot.
     const immediate =
       IMMEDIATE_METHODS.has(method.code) || booking.totalAmount === 0n;
+    const gatewayCode = GATEWAY_FOR_METHOD[method.code] ?? 'MANUAL';
     const [gatewayId, initiatedId] = await Promise.all([
-      this.ops.idOf(
-        'PAYMENT_GATEWAY',
-        GATEWAY_FOR_METHOD[method.code] ?? 'MANUAL',
-        'gateway',
-      ),
+      this.ops.idOf('PAYMENT_GATEWAY', gatewayCode, 'gateway'),
       this.ops.idOf('PAYMENT_STATUS', 'INITIATED'),
     ]);
     const session = immediate
       ? null
-      : await this.gateway.createSession({
+      : await this.gateways.for(gatewayCode).createSession({
           bookingRef: booking.bookingRef,
           amount: Number(booking.totalAmount),
           currency: booking.currency.code,
           returnUrl: dto.return_url,
+          customer: {
+            name: booking.customerProfile?.displayName || 'Customer',
+            email: booking.customerProfile?.identity.email ?? null,
+            phone: booking.customerProfile?.identity.phone ?? null,
+          },
+          itemCount: Math.max(1, booking.bookingItems.length),
         });
     const gatewayTxnId =
       session?.gatewayTxnId ??
@@ -235,12 +274,18 @@ export class PaymentsService {
 
         const cancelledId = await this.ops.idOf('PAYMENT_STATUS', 'CANCELLED');
         await tx.payment.updateMany({
-          where: {
-            bookingId: booking.id,
-            status: { code: { in: ['INITIATED', 'PENDING'] } },
-          },
+          where: { bookingId: booking.id, status: { code: 'INITIATED' } },
           data: { statusId: cancelledId },
         });
+        // One may have been claimed since the check above.
+        const inFlight = await tx.payment.count({
+          where: { bookingId: booking.id, status: { code: 'PENDING' } },
+        });
+        if (inFlight > 0) {
+          throw new ConflictException(
+            'An earlier payment is still being confirmed; try again shortly',
+          );
+        }
 
         const payment = await tx.payment.create({
           data: {
@@ -253,6 +298,15 @@ export class PaymentsService {
             currencyId: booking.currencyId,
             statusId: initiatedId,
             idempotencyKey: key.data,
+            returnUrl: dto.return_url,
+            // SSLCommerz takes money without asking us, so look even if its
+            // notification never arrives.
+            nextCheckAt:
+              !immediate &&
+              gatewayCode === 'SSLCOMMERZ' &&
+              this.gateways.isLive(gatewayCode)
+                ? new Date(Date.now() + 5 * 60_000)
+                : null,
           },
           select: { id: true },
         });
@@ -367,10 +421,17 @@ export class PaymentsService {
         amount: true,
         currency: { select: { code: true } },
         status: { select: { code: true } },
+        gatewayProvider: { select: { code: true } },
       },
     });
     if (!payment) {
       throw new NotFoundException('Unknown gateway transaction');
+    }
+    // Real providers confirm through their own callbacks only.
+    if (this.gateways.isLive(payment.gatewayProvider.code)) {
+      throw new ForbiddenException(
+        'This payment is confirmed by its gateway, not this webhook',
+      );
     }
     const action = webhookAction(payment.status.code, body.status);
     if (action === 'IGNORE') {

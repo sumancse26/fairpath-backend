@@ -61,6 +61,25 @@ export const paymentWebhookSchema = z.object({
 });
 export type PaymentWebhookDto = z.infer<typeof paymentWebhookSchema>;
 
+// ----------------------------------------------------------------- refunds
+
+export const refundListQuerySchema = z.object({
+  ...pageQuery,
+  status_id: idParam,
+});
+export type RefundListQuery = z.infer<typeof refundListQuerySchema>;
+
+export const rejectRefundSchema = z.object({
+  reason: z.string().trim().min(3).max(255),
+});
+export type RejectRefundDto = z.infer<typeof rejectRefundSchema>;
+
+export const completeRefundSchema = z.object({
+  /** Where it was confirmed, e.g. the provider's refund id. */
+  note: z.string().trim().min(3).max(255),
+});
+export type CompleteRefundDto = z.infer<typeof completeRefundSchema>;
+
 // ----------------------------------------------------------------- tickets
 
 export const ticketNoSchema = z.string().trim().min(1).max(50);

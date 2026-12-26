@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -99,6 +100,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         ],
       }),
     }),
+    // Runs the @Interval jobs (payment and refund follow-up).
+    ScheduleModule.forRoot(),
     DatabaseModule,
     AuthModule,
     TenantsModule,

@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  Inject,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -15,7 +14,7 @@ import { PRE_DEPARTURE_STATUSES } from '../../operations-allocation/trips/trip-s
 import { RegistryAccessService } from '../../registries-rules/common/registry-access.service.js';
 import { refundLedger } from '../common/ledger.js';
 import { LedgerService } from '../common/ledger.service.js';
-import { PaymentGateway } from '../common/payment-gateway.js';
+import { RefundSender } from '../refunds/refund-sender.service.js';
 import {
   deductionOf,
   itemPaid,
@@ -72,14 +71,16 @@ export class BookingCancelService {
     private readonly ops: OperationsAccessService,
     private readonly access: RegistryAccessService,
     private readonly ledger: LedgerService,
-    @Inject(PaymentGateway) private readonly gateway: PaymentGateway,
+    private readonly refunds: RefundSender,
   ) {}
 
   /**
    * Cancels a whole booking or some of its items. An unpaid (HELD) booking
    * just frees its seats. A paid one is refunded from the REFUND rule slab for
-   * the time left before departure; the refund is processed at once to the
-   * original method (the wallet is credited back). The same `Idempotency-Key`
+   * the time left before departure; the refund goes back by
+   * the original method. Wallet and cash refunds are `PROCESSED` at once; a
+   * gateway refund is recorded as `REQUESTED`, sent after the commit, and
+   * stays that way if the provider does not confirm it. The same `Idempotency-Key`
    * replays the first response.
    */
   async cancel(
@@ -155,7 +156,9 @@ export class BookingCancelService {
       this.ops.idOf('REFUND_STATUS', 'PROCESSED'),
     ]);
 
-    return this.db.$transaction(
+    let viaGateway = false;
+    let toSend = null as GatewayRefund | null;
+    const result = await this.db.$transaction(
       async (tx) => {
         await this.ops.lock(tx, `idem:${tenantId}:${storeKey}`);
         const saved = await tx.idempotencyKey.findUnique({
@@ -311,16 +314,12 @@ export class BookingCancelService {
         let pendingPayBack: Parameters<typeof this.payBack>[1] | null = null;
         if (!unpaid) {
           const payment = await tx.payment.findFirst({
-            where: {
-              bookingId,
-              status: { code: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } },
-            },
+            where: refundablePayment(bookingId),
             orderBy: { id: 'desc' },
             select: {
               id: true,
               amount: true,
               currencyId: true,
-              gatewayTxnId: true,
               paymentMethod: { select: { code: true } },
             },
           });
@@ -400,13 +399,21 @@ export class BookingCancelService {
           reasonNote = [...notes].join('; ');
 
           const refundedSoFar = await tx.refund.aggregate({
-            where: { paymentId: payment.id, status: { code: 'PROCESSED' } },
+            // Refunds still being sent, or failed and owed, use up room too.
+            where: {
+              paymentId: payment.id,
+              status: { code: { in: ['REQUESTED', 'PROCESSED', 'FAILED'] } },
+            },
             _sum: { amount: true },
           });
           const room =
             Number(payment.amount) - Number(refundedSoFar._sum.amount ?? 0n);
           refundTotal = Math.min(refundTotal, Math.max(0, room));
 
+          viaGateway = !['IN_APP_WALLET', 'COUNTER_CASH'].includes(
+            payment.paymentMethod.code,
+          );
+          const sentLater = viaGateway && refundTotal > 0;
           const approvedBy = caller.kind === 'staff' ? caller.staffId : null;
           const created = await tx.refund.create({
             data: {
@@ -416,7 +423,9 @@ export class BookingCancelService {
               approvedBy,
               amount: BigInt(refundTotal),
               reason: `${dto.reason?.trim() || 'Cancelled by request'} (${reasonNote})`,
-              statusId: refundProcessedId,
+              statusId: sentLater
+                ? await this.ops.idOf('REFUND_STATUS', 'REQUESTED')
+                : refundProcessedId,
             },
           });
           refundRow = {
@@ -428,7 +437,7 @@ export class BookingCancelService {
               created.approvedBy === null ? null : Number(created.approvedBy),
             amount: Number(created.amount),
             reason: created.reason,
-            status: 'PROCESSED',
+            status: sentLater ? 'REQUESTED' : 'PROCESSED',
           };
 
           if (refundTotal > 0) {
@@ -502,7 +511,7 @@ export class BookingCancelService {
           topicCode: 'BOOKING',
           payload: { booking_id: id, item_ids: pickedIdList.map(Number) },
         });
-        if (refundRow && refundTotal > 0) {
+        if (refundRow && refundTotal > 0 && !viaGateway) {
           await this.ops.writeOutbox(tx, {
             tenantId,
             eventCode: 'REFUND_PROCESSED',
@@ -558,16 +567,41 @@ export class BookingCancelService {
             expiresAt,
           },
         });
-        // Last, so nothing after it can roll back a refund already sent. A
-        // failure at commit can still leave it sent but unrecorded; moving
-        // gateway refunds to the outbox would close that gap.
-        if (pendingPayBack) {
+        if (pendingPayBack && !viaGateway) {
           await this.payBack(tx, pendingPayBack);
+        }
+        if (pendingPayBack && viaGateway && refundRow) {
+          // Sent only after this commits, so a rollback cannot lose track of
+          // money already returned.
+          toSend = { tenantId, storeKey, refundId: refundRow.id };
         }
         return result;
       },
       { timeout: 30_000 },
     );
+
+    if (toSend && result.refund) {
+      // Left REQUESTED on any failure here; the refund job picks it up.
+      const status = await this.refunds
+        .send(BigInt(toSend.refundId))
+        .catch(() => 'REQUESTED' as const);
+      if (status !== 'REQUESTED') {
+        result.refund.status = status;
+        // A replay of this request should report the same.
+        await this.db.idempotencyKey.update({
+          where: {
+            tenantId_key: { tenantId: toSend.tenantId, key: toSend.storeKey },
+          },
+          data: {
+            responseBody: {
+              ...result,
+              _request: { item_ids: dto.item_ids ?? null },
+            } as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
+    }
+    return result;
   }
 
   private async profileOf(
@@ -581,18 +615,17 @@ export class BookingCancelService {
     return b.customerProfileId;
   }
 
-  /** Sends the refund back by the original method: the wallet is credited, a gateway is asked. */
+  /** Credits a wallet refund; counter cash is handed back in person. */
   private async payBack(
     tx: Prisma.TransactionClient,
     input: {
       tenantId: bigint;
-      payment: { gatewayTxnId: string; paymentMethod: { code: string } };
+      payment: { paymentMethod: { code: string } };
       customerProfileId: bigint | null;
       amount: number;
     },
   ): Promise<void> {
-    const method = input.payment.paymentMethod.code;
-    if (method === 'IN_APP_WALLET') {
+    if (input.payment.paymentMethod.code === 'IN_APP_WALLET') {
       if (input.customerProfileId === null) {
         throw new UnprocessableEntityException('The wallet owner is unknown');
       }
@@ -611,14 +644,32 @@ export class BookingCancelService {
       }
       return;
     }
-    if (method === 'COUNTER_CASH') {
-      return;
-    }
-    await this.gateway.refund({
-      gatewayTxnId: input.payment.gatewayTxnId,
-      amount: input.amount,
-    });
   }
+}
+
+/**
+ * The payment a cancellation refunds. A duplicate or late payment is left out:
+ * it has its own refund to approve.
+ */
+export function refundablePayment(bookingId: bigint): Prisma.PaymentWhereInput {
+  return {
+    bookingId,
+    status: { code: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } },
+    refunds: {
+      none: {
+        status: {
+          code: { in: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] },
+        },
+      },
+    },
+  };
+}
+
+/** A refund to send to a provider once the cancellation has committed. */
+interface GatewayRefund {
+  tenantId: bigint;
+  storeKey: string;
+  refundId: number;
 }
 
 function pickedIds(items: { id: bigint }[]): bigint[] {
